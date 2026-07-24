@@ -150,6 +150,8 @@ td.sl-sel .btn:hover{color:var(--red)}
 .card .thumb .acts button{padding:2px 7px;font-size:11px;background:rgba(11,12,14,.85);border:1px solid var(--border-strong);border-radius:var(--r1);cursor:pointer;color:var(--text)}
 .card .thumb .acts button:hover{border-color:var(--accent);color:var(--accent)}
 .card .thumb .acts button.del:hover{border-color:var(--red);color:var(--red)}
+/* Touch devices have no hover, so reveal card actions permanently */
+@media (hover: none){.card .thumb .acts{display:flex}}
 .card .name{font-size:10px;color:var(--text-dim);word-break:break-all;font-family:var(--mono);text-align:center}
 .card .cat{font-size:10px;color:var(--text-faint);text-align:center}
 .card .btn{font-size:11px;padding:3px 8px}
@@ -210,6 +212,13 @@ textarea.d-inp{min-height:64px;resize:vertical}
 .img-act-bar button{padding:3px 10px;font-size:12px;background:rgba(11,12,14,.85);border:1px solid var(--border-strong);border-radius:var(--r1);cursor:pointer;color:var(--text)}
 .img-act-bar button:hover{border-color:var(--accent);color:var(--accent)}
 .img-act-bar button.del:hover{border-color:var(--red);color:var(--red)}
+.img-close{position:absolute;top:var(--s3);right:var(--s3);width:34px;height:34px;font-size:18px;line-height:1;display:none;align-items:center;justify-content:center;background:rgba(11,12,14,.75);border:1px solid var(--border-strong);border-radius:var(--r2);cursor:pointer;color:var(--text);z-index:1}
+.img-close:hover{border-color:var(--accent);color:var(--accent)}
+/* Tapping/clicking the image no longer closes the lightbox, so the ✕ is
+   always shown while it is open. */
+#imageModal.open .img-close{display:flex}
+/* Touch devices have no hover: keep the action bar reachable while open. */
+@media (hover: none){#imageModal.open .img-act-bar.on{display:flex}}
 .kbd-list{display:grid;grid-template-columns:auto 1fr;gap:var(--s2) var(--s4);font-size:12px}
 kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1px solid var(--border-strong);border-bottom-width:2px;border-radius:var(--r1);padding:1px 6px;color:var(--text)}
 
@@ -723,6 +732,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 </div>
 
 <div class="modal" id="imageModal">
+  <button class="img-close" id="imgCloseBtn" data-act="close" data-modal="imageModal" title="Close" aria-label="Close">✕</button>
   <img loading="lazy" class="modal-full-img" id="fullImg" alt="">
   <div class="img-nav-hint" id="imgNavHint" style="display:none">&larr; &rarr; to navigate</div>
   <div class="img-act-bar" id="imgActBar">
@@ -2828,7 +2838,9 @@ function anyModalOpen(){ return !!document.querySelector('.modal.open'); }
 document.querySelectorAll('.modal').forEach(m => {
   m.addEventListener('click', e => { if (e.target === m) closeModal(m.id); });
 });
-$('fullImg').addEventListener('click', () => closeModal('imageModal'));
+// Lightbox closes on backdrop click (handled by the generic .modal handler
+// above) or the explicit ✕ button — tapping the image itself no longer
+// dismisses, so touch users can act on it without a stray tap closing it.
 $('genOverlay').addEventListener('click', e => { if (e.target === $('genOverlay')) $('genOverlay').classList.remove('on'); });
 
 /* Full-size image viewer — arrow-key navigation for reference images and
@@ -2871,6 +2883,9 @@ function openImageModal(src, refFile, shotKey){
   $('imgActBar').classList.remove('on');
   $('fullImg').src = src;
   $('imageModal').classList.add('open');
+  // Touch devices have no hover: reveal the action bar immediately so its
+  // buttons (and correct active/inactive set) are reachable.
+  if (window.matchMedia('(hover: none)').matches) showImgBar();
 }
 function refNav(dir){
   if (!refNavList) return;
@@ -2899,6 +2914,9 @@ function showImgBar(){
   bar.classList.add('on');
 }
 function hideImgBarSoon(){
+  // On touch the bar stays put — a tap can emit a synthetic mouseleave that
+  // would otherwise hide the only way to act on the image.
+  if (window.matchMedia('(hover: none)').matches) return;
   clearTimeout(imgBarTimer);
   imgBarTimer = setTimeout(() => $('imgActBar').classList.remove('on'), 1000);
 }

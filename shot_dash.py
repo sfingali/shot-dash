@@ -1943,12 +1943,18 @@ class Handler(BaseHTTPRequestHandler):
     # === RESPONSE PLUMBING ===
     # Shared send helpers. Everything user-visible goes through _respond;
     # JSON errors through _error. No endpoint writes to self.wfile directly.
-    def _respond(self, status, content_type, body_bytes):
+    def _respond(self, status, content_type, body_bytes, cache=False):
         try:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body_bytes)))
-            self.send_header("Cache-Control", "no-cache")
+            if cache:
+                # Version-stamped filenames (e.g. _v7.png) never change once
+                # written, so they are safe to cache forever.
+                self.send_header("Cache-Control",
+                                 "public, max-age=31536000, immutable")
+            else:
+                self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.wfile.write(body_bytes)
         except (BrokenPipeError, ConnectionResetError):
@@ -1960,18 +1966,47 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, msg, status=400):
         self._json({"error": msg}, status)
 
-    def _file(self, path, content_type):
+    def _file(self, path, content_type, cache=False):
         if not os.path.isfile(path):
             return self._error("File not found", 404)
+        if cache:
+            try:
+                st = os.stat(path)
+                etag = '"%x-%x"' % (int(st.st_mtime), st.st_size)
+            except OSError:
+                etag = None
+            if etag:
+                if self.headers.get("If-None-Match") == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control",
+                                     "public, max-age=31536000, immutable")
+                    self.end_headers()
+                    return
         try:
             with open(path, "rb") as f:
-                self._respond(200, content_type, f.read())
+                body = f.read()
         except OSError as e:
-            self._error("Could not read file: %s" % e, 500)
+            return self._error("Could not read file: %s" % e, 500)
+        if cache and etag:
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control",
+                             "public, max-age=31536000, immutable")
+            self.send_header("ETag", etag)
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        else:
+            self._respond(200, content_type, body, cache=cache)
 
-    def _serve_image(self, filepath):
+    def _serve_image(self, filepath, cache=False):
         ext = os.path.splitext(filepath)[1].lower().lstrip(".")
-        self._file(filepath, CT.get(ext, "application/octet-stream"))
+        self._file(filepath, CT.get(ext, "application/octet-stream"),
+                   cache=cache)
 
     def _download(self, body, content_type, filename):
         try:
@@ -2119,7 +2154,8 @@ class Handler(BaseHTTPRequestHandler):
             if not filepath:
                 filepath = find_in_tree(frames_dir(), os.path.basename(rel))
             if filepath:
-                self._serve_image(make_thumbnail(filepath, frames_dir(), 200))
+                self._serve_image(make_thumbnail(filepath, frames_dir(), 200),
+                                  cache=True)
             else:
                 self._error("Frame not found: " + rel, 404)
 
@@ -2129,7 +2165,8 @@ class Handler(BaseHTTPRequestHandler):
             if not filepath:
                 filepath = find_in_tree(refs_dir(), os.path.basename(rel))
             if filepath:
-                self._serve_image(make_thumbnail(filepath, refs_dir(), 150))
+                self._serve_image(make_thumbnail(filepath, refs_dir(), 150),
+                                  cache=True)
             else:
                 self._error("Reference not found: " + rel, 404)
 
@@ -2141,7 +2178,7 @@ class Handler(BaseHTTPRequestHandler):
             if filepath:
                 self._serve_image(make_thumbnail(
                     filepath, frames_dir(), FRAME_PREVIEW_WIDTH,
-                    cache_dirname=PREVIEW_DIRNAME))
+                    cache_dirname=PREVIEW_DIRNAME), cache=True)
             else:
                 self._error("Frame not found: " + rel, 404)
 
@@ -2151,7 +2188,7 @@ class Handler(BaseHTTPRequestHandler):
             if not filepath:
                 filepath = find_in_tree(frames_dir(), os.path.basename(rel))
             if filepath:
-                self._serve_image(filepath)
+                self._serve_image(filepath, cache=True)
             else:
                 self._error("Frame not found: " + rel, 404)
 
@@ -2161,7 +2198,7 @@ class Handler(BaseHTTPRequestHandler):
             if not filepath:
                 filepath = find_in_tree(refs_dir(), os.path.basename(rel))
             if filepath:
-                self._serve_image(filepath)
+                self._serve_image(filepath, cache=True)
             else:
                 self._error("Reference not found: " + rel, 404)
 
