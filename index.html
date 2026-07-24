@@ -10,7 +10,7 @@
   /* color */
   --bg:#0b0c0e; --surface:#15171a; --surface-2:#1c1f23; --surface-3:#22262b;
   --border:#2a2e33; --border-strong:#3d4249;
-  --text:#d8dade; --text-dim:#8b9097; --text-faint:#5a5f66;
+  --text:#d8dade; --text-dim:#8b9097; --text-faint:#767c85;
   --accent:#e8b33c; --accent-strong:#f3c65a; --accent-dim:rgba(232,179,60,.12);
   --red:#e05c5c; --red-dim:rgba(224,92,92,.12);
   --green:#4fbf6b; --green-dim:rgba(79,191,107,.12);
@@ -306,7 +306,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       <select id="modelSel" class="select" title="Image model (saved to project)"></select>
       <button class="btn btn-accent" data-act="newShot">+ New storyboard</button>
       <button class="btn btn-accent" data-act="genAll" id="genAllBtn">⚡ Generate All</button>
-      <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard">&#10697; Duplicate</button>
+      <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
       <button class="btn" data-act="syncShotlist" title="Create shotlist rows for storyboards that have none">&#8645; Sync to Shotlist</button>
       <select id="exportSel" class="select" title="Export data">
         <option value="">Export&hellip;</option>
@@ -335,13 +335,13 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       </div>
       <div class="viewer-info">
         <div class="viewer-actions" id="viewerActions" style="display:none">
-          <button id="genBtn" class="btn btn-accent" data-act="gen">&#9889; Generate</button>
-          <button id="regenBtn" class="btn btn-accent" data-act="gen">&#128260; Regenerate</button>
+          <button id="genBtn" class="btn btn-accent" data-act="gen" title="Generate (g)">&#9889; Generate</button>
+          <button id="regenBtn" class="btn btn-accent" data-act="gen" title="Regenerate (g)">&#128260; Regenerate</button>
           <select id="genQualitySel" class="select" title="Quality for this generation only" aria-label="Quality for this generation"></select>
           <span class="count" id="genCost" title="Estimated cost per generation"></span>
-          <button id="editBtn" class="btn" data-act="editImg">&#9998; Edit image</button>
-          <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard">&#10697; Duplicate</button>
-          <select id="statusSelect" class="select">
+          <button id="editBtn" class="btn" data-act="editImg" title="Edit image (e)">&#9998; Edit image</button>
+          <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
+          <select id="statusSelect" class="select" title="Set status (a to approve)">
             <option value="">Set status&hellip;</option>
             <option value="pending">pending</option>
             <option value="curated">curated</option>
@@ -1895,14 +1895,14 @@ function refCard(fn, opts){
   const cat = fn.split('/').slice(0, -1).join('/');
   let acts = '';
   if (opts.mode === 'bin' || opts.mode === 'archived'){
-    acts = '<button data-refrestore="' + escA(fn) + '" title="Restore">↩</button>';
+    acts = '<button data-refrestore="' + escA(fn) + '" title="Restore" aria-label="Restore">↩</button>';
   } else {
-    acts = '<button data-edit="' + escA(fn) + '" title="Image-to-image edit">✎</button>' +
-      '<button data-var="' + escA(fn) + '" title="Generate variations from same prompt">🔄</button>' +
-      '<button data-desc="' + escA(fn) + '" title="Describe with GPT-4o vision">📋</button>' +
-      '<button data-move="' + escA(fn) + '" title="Move to another category">→</button>' +
-      '<button data-arch="' + escA(fn) + '" title="Archive">⬇</button>' +
-      '<button class="del" data-del="' + escA(fn) + '" title="Move to bin">×</button>';
+    acts = '<button data-edit="' + escA(fn) + '" title="Image-to-image edit" aria-label="Edit image">✎</button>' +
+      '<button data-var="' + escA(fn) + '" title="Generate variations from same prompt" aria-label="Generate variations">🔄</button>' +
+      '<button data-desc="' + escA(fn) + '" title="Describe with GPT-4o vision" aria-label="Describe image">📋</button>' +
+      '<button data-move="' + escA(fn) + '" title="Move to another category" aria-label="Move to category">→</button>' +
+      '<button data-arch="' + escA(fn) + '" title="Archive" aria-label="Archive">⬇</button>' +
+      '<button class="del" data-del="' + escA(fn) + '" title="Move to bin" aria-label="Move to bin">×</button>';
   }
   // lazy cards defer <img> creation entirely — a same-size placeholder sits in
   // the fixed-dimension .thumb until the IntersectionObserver hydrates it
