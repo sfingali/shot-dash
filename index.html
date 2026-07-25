@@ -293,6 +293,17 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 /* Touch devices have no hover, so keep the tile action bar always visible */
 @media (hover: none){.tile-acts{opacity:1}}
 
+/* ============ Multi-select batch actions ============ */
+.batch-bar{position:sticky;bottom:0;left:0;right:0;background:var(--surface);border-top:1px solid var(--border-strong);display:flex;align-items:center;gap:var(--s2);padding:var(--s2) var(--s3);z-index:10;flex-wrap:wrap;box-shadow:0 -4px 16px rgba(0,0,0,.35)}
+.sel-count{font-weight:600;font-variant-numeric:tabular-nums;margin-right:var(--s1)}
+.grid-wrap th.selcol,.grid-wrap td.selcol{width:28px;text-align:center;padding-left:0;padding-right:0}
+.grid-wrap input.rowchk,.grid-wrap input.selall{width:14px;height:14px;vertical-align:middle;cursor:pointer;accent-color:var(--accent)}
+.grid-wrap input.selall:indeterminate{opacity:.85;filter:saturate(.7)}
+.tile-check{position:absolute;top:4px;left:4px;z-index:2;opacity:0;transition:opacity .12s;margin:0;width:16px;height:16px;cursor:pointer;accent-color:var(--accent)}
+.tile:hover .tile-check,.tile-check.checked{opacity:1}
+/* Touch devices have no hover — always expose the tile checkbox */
+@media (hover: none){.tile-check{opacity:1}}
+
 /* ============ Responsive ============ */
 @media(max-width:960px){
   .viewer{flex-direction:column;max-height:60vh;overflow-y:auto}
@@ -372,6 +383,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       <div id="boardSentinel"></div>
       <div class="empty-state" id="boardEmpty" style="display:none"></div>
     </div>
+    <div class="batch-bar" id="batchBar" style="display:none"></div>
     <div class="viewer" id="viewer">
       <div class="viewer-left">
         <div class="viewer-frame" id="viewerFrame" title="Click for full size">
@@ -860,6 +872,8 @@ const S = {
   costs: {},            // quality -> per-image cost string ('$0.07')
   canonScenes: [],      // [{id, label}] parsed from the fountain canon
   selectedKey: null,    // output_file, or 'row:N' for shots without one
+  selectedKeys: new Set(), // multi-select set for batch actions
+  lastToggledKey: null, // anchor for shift+click range selection
   displayedKeys: [],    // current grid order, for keyboard navigation
   sortCol: 'shot_number',
   sortDir: 1,
@@ -1390,7 +1404,7 @@ function renderGrid(){
   S.displayedKeys = list.map(x => x.key);
   const active = S.shots.filter(s => s.status !== 'archived').length;
 
-  $('thead').innerHTML = '<tr><th style="width:44px"></th><th style="width:28px"></th>' + SHOT_COLS.map(c =>
+  $('thead').innerHTML = '<tr><th style="width:44px"></th><th class="selcol"><input type="checkbox" class="selall" id="selAll" title="Select all" aria-label="Select all displayed storyboards"></th>' + SHOT_COLS.map(c =>
     '<th data-sort="' + c + '">' + (COL_LABELS[c] || c) +
     (S.sortCol === c ? (S.sortDir > 0 ? ' ▴' : ' ▾') : '') + '</th>').join('') + '</tr>';
 
@@ -1408,6 +1422,8 @@ function renderGrid(){
       ? '<div class="big">No storyboards yet</div>Create the first one to start the board.<br><br><button class="btn btn-accent" data-act="newShot">+ New storyboard</button>'
       : '<div class="big">No storyboards match</div>Nothing matches the current filter.<br><br><button class="btn" data-act="clearFilters">Clear filters</button>';
     $('count').textContent = '';
+    updateSelectAllCheckbox();
+    renderBatchBar();
     return;
   }
   $('gridEmpty').style.display = 'none';
@@ -1416,6 +1432,8 @@ function renderGrid(){
     const thumb = s._frame_url
       ? '<td style="width:44px;padding:1px 4px"><img src="' + s._frame_url + '" width="40" height="22" loading="lazy" style="display:block;object-fit:cover;border-radius:2px"></td>'
       : '<td style="width:44px"></td>';
+    const chk = '<td class="selcol"><input type="checkbox" class="rowchk" data-key="' + escA(key) + '"' +
+      (S.selectedKeys.has(key) ? ' checked' : '') + ' aria-label="Select storyboard"></td>';
     const cells = SHOT_COLS.map(c => {
       let v = s[c] || '';
       if (c === 'status') return '<td>' + statusPill(v) + '</td>';
@@ -1429,15 +1447,17 @@ function renderGrid(){
       return '<td>' + esc(v) + '</td>';
     }).join('');
     return '<tr draggable="true" data-key="' + escA(key) + '"' +
-      (S.selectedKey === key ? ' class="selected"' : '') + '>' + thumb + cells + '</tr>';
+      (S.selectedKey === key ? ' class="selected"' : '') + '>' + thumb + chk + cells + '</tr>';
   }).join('');
   $('count').textContent = list.length === active ? active + ' storyboards' : list.length + ' of ' + active + ' storyboards';
+  updateSelectAllCheckbox();
+  renderBatchBar();
 }
 function sortBy(c){
   if (S.sortCol === c) S.sortDir = -S.sortDir; else { S.sortCol = c; S.sortDir = 1; }
   renderShots();
 }
-function clearFilters(){ $('search').value = ''; $('statusFilter').value = ''; $('sceneFilter').value = ''; renderShots(); }
+function clearFilters(){ $('search').value = ''; $('statusFilter').value = ''; $('sceneFilter').value = ''; S.selectedKeys.clear(); S.lastToggledKey = null; renderShots(); }
 
 /* ============ Storyboard view: Grid ↔ Board ============ */
 /* Render only the active view — displayedShots() (filters + sort) is shared,
@@ -1490,8 +1510,11 @@ function tileHtml(x){
   const scShot = 'Sc ' + esc(s.scene_number || '—') + ' &middot; ' + esc(s.shot_number || '—');
   const overlays = '<div class="ov ov-l"><span class="pill ov-pill">' + scShot + '</span></div>' +
     '<div class="ov ov-r">' + statusPill(s.status) + '</div>';
+  const isSel = S.selectedKeys.has(key);
+  const check = '<input type="checkbox" class="tile-check' + (isSel ? ' checked' : '') + '" data-key="' + escA(key) + '"' +
+    (isSel ? ' checked' : '') + ' aria-label="Select storyboard">';
   const media = '<div class="tile-media"' + (url ? ' data-lazy="' + escA(url) + '"' : '') + '>' +
-    (url ? '<div class="ph"></div>' : '<div class="noimg">🎞️</div>') + overlays + '</div>';
+    (url ? '<div class="ph"></div>' : '<div class="noimg">🎞️</div>') + overlays + check + '</div>';
   const heroes = heroBadges(s.hero_tags);
   const instrFull = String(s.verbatim_instructions || '');
   const instr = instrFull
@@ -1570,16 +1593,30 @@ function renderBoard(){
       ? '<div class="big">No storyboards yet</div>Create the first one to start the board.<br><br><button class="btn btn-accent" data-act="newShot">+ New storyboard</button>'
       : '<div class="big">🎬 No shots match these filters</div>Adjust or clear the filters to see storyboards.<br><br><button class="btn" data-act="clearFilters">Clear filters</button>';
     $('count').textContent = '';
+    renderBatchBar();
     return;
   }
   $('boardEmpty').style.display = 'none';
   boardList = list; boardShown = 0;
   appendBoardPage();
   $('count').textContent = list.length === active ? active + ' storyboards' : list.length + ' of ' + active + ' storyboards';
+  renderBatchBar();
 }
 /* Tile click → select (opens the shared viewer); action-bar buttons reuse the
    existing selected-shot actions, targeting the tile's shot first. */
 $('board').addEventListener('click', e => {
+  // Checkbox: toggle multi-select, don't open viewer
+  const chk = e.target.closest('.tile-check');
+  if (chk){
+    e.stopPropagation();
+    const key = chk.getAttribute('data-key');
+    toggleShotSelection(key, e);
+    // Also update the visual checked state of the checkbox
+    chk.checked = S.selectedKeys.has(key);
+    chk.classList.toggle('checked', S.selectedKeys.has(key));
+    renderBatchBar();
+    return;
+  }
   const tile = e.target.closest('.tile[data-key]');
   if (!tile) return;
   const key = tile.getAttribute('data-key');
@@ -1597,12 +1634,176 @@ $('board').addEventListener('click', e => {
   selectShot(key);
 });
 
+/* ============ Multi-select batch actions ============ */
+function toggleShotSelection(key, e){
+  const wasSel = S.selectedKeys.has(key);
+  if (e && e.shiftKey && S.lastToggledKey){
+    // Range select
+    const keys = S.displayedKeys;
+    const a = keys.indexOf(S.lastToggledKey), b = keys.indexOf(key);
+    if (a >= 0 && b >= 0){
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      for (let i = lo; i <= hi; i++) S.selectedKeys.add(keys[i]);
+    }
+  } else if (wasSel){
+    S.selectedKeys.delete(key);
+  } else {
+    S.selectedKeys.add(key);
+  }
+  if (!(e && e.shiftKey)) S.lastToggledKey = key;
+  updateSelectAllCheckbox();
+  renderBatchBar();
+}
+function selectAllShots(){
+  const allSel = S.displayedKeys.every(k => S.selectedKeys.has(k));
+  if (allSel){
+    // Deselect all displayed
+    S.displayedKeys.forEach(k => S.selectedKeys.delete(k));
+  } else {
+    // Select all displayed
+    S.displayedKeys.forEach(k => S.selectedKeys.add(k));
+  }
+  S.lastToggledKey = null;
+  // Re-render to update checkboxes
+  if (S.shotView === 'board') renderBoard(); else renderGrid();
+}
+function clearMultiSelection(){
+  S.selectedKeys.clear();
+  S.lastToggledKey = null;
+  updateSelectAllCheckbox();
+  renderBatchBar();
+  // Update tile checkboxes visually (no full re-render)
+  document.querySelectorAll('.tile-check').forEach(c => {
+    c.checked = false;
+    c.classList.remove('checked');
+  });
+  document.querySelectorAll('.rowchk').forEach(c => {
+    c.checked = false;
+  });
+  const sa = document.getElementById('selAll');
+  if (sa){ sa.checked = false; sa.indeterminate = false; }
+}
+function updateSelectAllCheckbox(){
+  const sa = document.getElementById('selAll');
+  if (!sa) return;
+  const displayed = S.displayedKeys;
+  if (!displayed.length){ sa.checked = false; sa.indeterminate = false; return; }
+  const selCount = displayed.filter(k => S.selectedKeys.has(k)).length;
+  sa.checked = selCount === displayed.length;
+  sa.indeterminate = selCount > 0 && selCount < displayed.length;
+}
+function renderBatchBar(){
+  const bar = $('batchBar');
+  const n = S.selectedKeys.size;
+  if (!n){ bar.style.display = 'none'; bar.innerHTML = ''; return; }
+  bar.style.display = 'flex';
+  bar.innerHTML = '<span class="sel-count">' + n + ' selected</span>' +
+    '<button class="btn btn-sm" data-batch="approve">Approve all</button>' +
+    '<button class="btn btn-sm" data-batch="archive">Archive all</button>' +
+    '<button class="btn btn-sm" data-batch="duplicate">Duplicate all</button>' +
+    '<select class="select" data-batch="setstatus" style="width:auto"><option value="">Set status…</option>' +
+      '<option value="approved">approved</option><option value="curated">curated</option>' +
+      '<option value="generated">generated</option><option value="edited">edited</option>' +
+      '<option value="selected">selected</option><option value="pending">pending</option></select>' +
+    '<button class="btn btn-sm btn-ghost" data-batch="clear">Clear selection</button>';
+}
+async function batchApproveAll(){
+  const keys = [...S.selectedKeys];
+  if (!keys.length) return;
+  await batchOperation(keys, k => {
+    const found = shotByKey(k);
+    if (!found) return Promise.resolve();
+    const p = payloadFor(k);
+    if (!p) return Promise.resolve();
+    return api('api/update', Object.assign({field: 'status', value: 'approved'}, p));
+  });
+  refreshAll().then(() => clearMultiSelection());
+}
+async function batchArchiveAll(){
+  const keys = [...S.selectedKeys];
+  if (!keys.length) return;
+  await batchOperation(keys, k => {
+    const p = payloadFor(k);
+    if (!p) return Promise.resolve();
+    return api('api/archive', p);
+  });
+  refreshAll().then(() => clearMultiSelection());
+}
+async function batchDuplicateAll(){
+  const keys = [...S.selectedKeys];
+  if (!keys.length) return;
+  await batchOperation(keys, k => {
+    const p = payloadFor(k);
+    if (!p) return Promise.resolve();
+    return api('api/duplicate', p);
+  });
+  refreshAll().then(() => clearMultiSelection());
+}
+async function batchSetStatus(st){
+  const keys = [...S.selectedKeys];
+  if (!keys.length || !st) return;
+  await batchOperation(keys, k => {
+    const found = shotByKey(k);
+    if (!found) return Promise.resolve();
+    const p = payloadFor(k);
+    if (!p) return Promise.resolve();
+    return api('api/update', Object.assign({field: 'status', value: st}, p));
+  });
+  refreshAll().then(() => clearMultiSelection());
+}
+async function batchOperation(keys, fn){
+  toast('Processing ' + keys.length + ' storyboards…');
+  for (const k of keys){
+    try { await fn(k); }
+    catch (err){ toast(err.message, {error: true}); }
+  }
+  toast('Done — ' + keys.length + ' storyboards updated', {duration: 1500});
+}
+// Wire up batch bar buttons (event delegation on the bar itself)
+$('batchBar').addEventListener('click', e => {
+  const el = e.target.closest('[data-batch]');
+  if (!el) return;
+  const act = el.getAttribute('data-batch');
+  if (act === 'approve') batchApproveAll();
+  else if (act === 'archive') batchArchiveAll();
+  else if (act === 'duplicate') batchDuplicateAll();
+  else if (act === 'clear') clearMultiSelection();
+});
+$('batchBar').addEventListener('change', e => {
+  const sel = e.target.closest('select[data-batch="setstatus"]');
+  if (sel && sel.value){ batchSetStatus(sel.value); sel.value = ''; }
+});
+// Wire up grid row checkboxes (event delegation on tbody)
+$('grid').addEventListener('click', e => {
+  const chk = e.target.closest('.rowchk');
+  if (!chk) return;
+  e.stopPropagation();
+  const key = chk.getAttribute('data-key');
+  toggleShotSelection(key, e);
+  chk.checked = S.selectedKeys.has(key);
+  renderBatchBar();
+  updateSelectAllCheckbox();
+});
+// Wire up select-all checkbox
+$('thead').addEventListener('click', e => {
+  const sa = e.target.closest('#selAll');
+  if (sa){ selectAllShots(); }
+});
+// Escape clears multi-selection (only in shots tab)
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && S.selectedKeys.size > 0 && $('tabShots').classList.contains('active')){
+    clearMultiSelection();
+  }
+});
+
 /* Row clicks + header sort + drag reorder (event delegation) */
 $('thead').addEventListener('click', e => {
   const th = e.target.closest('th[data-sort]');
   if (th) sortBy(th.getAttribute('data-sort'));
 });
 $('grid').addEventListener('click', e => {
+  // Skip if clicking a checkbox — handled by the multi-select handler above
+  if (e.target.closest('.rowchk')) return;
   const tr = e.target.closest('tr[data-key]');
   if (tr) selectShot(tr.getAttribute('data-key'));
 });
@@ -1683,6 +1884,12 @@ function selectShot(key, keepScroll){
   const found = shotByKey(key);
   if (!found) return;
   S.selectedKey = key;
+  // Clear multi-selection when doing a single select
+  if (S.selectedKeys.size > 0 && !S.selectedKeys.has(key)){
+    S.selectedKeys.clear();
+    S.lastToggledKey = null;
+    renderBatchBar();
+  }
   // Update selection highlight in the active view only; the board toggles the
   // .selected class in place (no full rebuild) to preserve scroll + loaded imgs.
   if (S.shotView === 'board') updateBoardSelection(key); else renderGrid();
@@ -3396,9 +3603,9 @@ $('tabBar').addEventListener('click', e => {
 });
 
 /* ============ Control wiring ============ */
-$('search').addEventListener('input', renderShots);
-$('statusFilter').addEventListener('change', renderShots);
-$('sceneFilter').addEventListener('change', renderShots);
+$('search').addEventListener('input', () => { S.selectedKeys.clear(); S.lastToggledKey = null; renderShots(); });
+$('statusFilter').addEventListener('change', () => { S.selectedKeys.clear(); S.lastToggledKey = null; renderShots(); });
+$('sceneFilter').addEventListener('change', () => { S.selectedKeys.clear(); S.lastToggledKey = null; renderShots(); });
 $('viewToggle').addEventListener('click', e => {
   const b = e.target.closest('[data-view]');
   if (b) setShotView(b.getAttribute('data-view'));
