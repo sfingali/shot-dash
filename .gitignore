@@ -1,6 +1,23 @@
+# Backup files from development sessions
+*.bak
+*.bak.*
+
+# Generated project data (committed per-project)
+projects/active.json
+projects/*/shotlist.csv
+projects/*/categories.json
+projects/*/project.json
+
+# Auto-backups
+backups/
+
+# Temporary tools
+.check.js
+.audit_*
+
+# Python
 __pycache__/
 *.pyc
-.venv/
-*.tmp
-.DS_Store
+
+# CSV auto-backups
 .csv_backups/
