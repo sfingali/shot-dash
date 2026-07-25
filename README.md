@@ -1,51 +1,70 @@
 # Shot Dash
 
-**A dark-themed, single-page storyboard dashboard for film directors.** Built with Python stdlib and vanilla JavaScript. No frameworks, no build step — one Python file, one HTML file, CSV as database.
+> A storyboard dashboard for film directors — generate, review, and version your shots from a single page, with your data living in plain CSV.
+
+Shot Dash is a dark-themed, single-page storyboard tool built entirely from the Python standard library and vanilla JavaScript. No frameworks, no build step, no database server — just one Python file, one HTML file, and CSV as your source of truth.
+
+<!--
+Suggested badges (add once hosted / published):
+  • Python 3.13+          • Zero runtime dependencies (stdlib only)
+  • License: MIT          • Single-file server (~3.4k LOC)
+  • Optional: Pillow      • OpenAI GPT Image 2 / GPT-4o Vision
+-->
 
 ![Grid view](docs/screenshots/01-grid-view.png)
 
+## Why Shot Dash
+
+- **Nothing to build, nothing to host.** Clone, run `python3 shot_dash.py`, open a browser. That's the whole install.
+- **Your data is portable.** Storyboards and shotlists are CSV files you can diff, version-control, and open in any spreadsheet. There is no hidden database.
+- **AI where it helps, out of the way where it doesn't.** Generate frames with OpenAI GPT Image 2 and describe references with GPT-4o Vision — but the app runs, browses, and organizes perfectly well without an API key.
+
 ## Features
 
-### 🎬 Storyboard Management
-- **Two view modes**: Table Grid (spreadsheet-style, sortable columns) and Board (visual contact sheet with large previews, hero badges, inline actions)
-- **Image generation**: Generate storyboard frames via OpenAI GPT Image 2, with quality control (low/medium/high) and per-shot cost estimates
-- **Image-to-image editing**: Edit existing frames with natural language prompts, multi-iteration loops
-- **Version history**: Automatic versioning (_v1, _v2...) with a clickable version strip, never overwrites
-- **Batch operations**: Multi-select with approve/archive/set-status in both grid and board views, "Generate All" for pending shots
-- **Description enrichment**: Canonical hero descriptions inject into generation prompts for visual consistency
-- **Keyboard shortcuts**: `a` approve, `g` generate, `e` edit, `d` duplicate, `/` search, `↑↓` navigate, `?` help
+### 🎬 Storyboard management
 
-### 🖼️ Reference Image Library
-- **Categorized references**: Characters, Locations, and Props tabs with auto-classification
-- **Thumbnail generation**: Server-side Pillow thumbnails cached on first access
-- **Reference generation**: Generate reference images from hero descriptions, with batch generation per category
-- **GPT-4o Vision describe**: Describe any reference image with AI, copy results to hero assets
-- **235+ reference images** across 47 categories
+- **Two view modes** — a sortable, spreadsheet-style **Table Grid**, and a **Board** contact sheet with large previews, hero badges, and inline actions.
+- **Image generation** — create storyboard frames with OpenAI GPT Image 2, with low / medium / high quality tiers and a per-shot cost estimate before you commit.
+- **Image-to-image editing** — refine any frame with a natural-language prompt, iterating as many times as you need.
+- **Non-destructive versioning** — every render is saved as `_v1`, `_v2`, … and surfaced in a clickable version strip. Nothing is ever overwritten.
+- **Batch operations** — multi-select in either view to approve, archive, or set status in bulk, plus **Generate All** for every pending shot.
+- **Consistent characters and locations** — canonical "hero" descriptions are injected into generation prompts so recurring subjects stay visually coherent.
+- **Keyboard-first workflow** — `a` approve, `g` generate, `e` edit, `d` duplicate, `/` search, `↑`/`↓` navigate, `?` help.
 
-### 🎨 Visual Design
-- **Dark theme** (default) with custom design tokens — designed for edit suites and DIT carts
-- **Light theme** toggle for on-set outdoor use, persisted to localStorage
-- **Touch-accessible**: iPad-friendly ref card actions, lightbox close button, board view
-- **WCAG improvements**: Contrast-bumped text, aria-labels on emoji buttons, modal focus trapping, `role="dialog"` support
-- **Responsive**: CSS Grid with auto-fill, 1-4 column layouts, toolbar overflow menu on narrow widths
+### 🖼️ Reference image library
 
-### 🛠️ Technical
-- **Zero dependencies**: Python stdlib (`http.server`, `csv`, `json`, `threading`), vanilla JS, Pillow for thumbnails
-- **CSV-based storage**: Storyboards and shotlists as CSV files — transparent, version-controllable, spreadsheet-editable
-- **1M-year image caching**: Version-stamped filenames served with `Cache-Control: immutable` + ETag/304 support
-- **Atomic writes**: CSV/JSON writes go through `.tmp` + `os.replace` — no partial writes
+- **Organized by type** — Characters, Locations, and Props tabs with automatic classification.
+- **Fast thumbnails** — server-side Pillow thumbnails generated and cached on first access.
+- **Reference generation** — produce reference images straight from hero descriptions, individually or in a per-category batch.
+- **AI descriptions** — describe any reference with GPT-4o Vision and copy the result into your hero assets.
+- **Ships with content** — 235+ reference images across 47 categories in the example project.
+
+### 🎨 Interface and accessibility
+
+- **Dark theme by default** — tuned with custom design tokens for edit suites and DIT carts.
+- **Light theme toggle** — for on-set outdoor use, remembered via `localStorage`.
+- **Touch-friendly** — iPad-ready reference-card actions, lightbox close button, and board view.
+- **Accessibility-minded** — contrast-checked text, `aria-label`s on icon buttons, modal focus trapping, and `role="dialog"` support.
+- **Responsive layout** — CSS Grid auto-fill from one to four columns, with a toolbar overflow menu on narrow screens.
+
+### 🛠️ Under the hood
+
+- **Zero runtime dependencies** — pure Python standard library (`http.server`, `csv`, `json`, `threading`) and vanilla JS. Pillow is the only optional extra, used solely for thumbnails.
+- **CSV-based storage** — transparent, version-controllable, and editable in any spreadsheet.
+- **Aggressive image caching** — version-stamped filenames are served immutable with a one-million-year `Cache-Control` and ETag / 304 support.
+- **Atomic writes** — every CSV and JSON mutation is written to a `.tmp` file and swapped in with `os.replace`, so a crash never leaves a half-written file.
 
 ## Screenshots
 
 | Grid View | Board View |
 |-----------|------------|
 | ![Grid](docs/screenshots/01-grid-view.png) | ![Board](docs/screenshots/02-board-view.png) |
-| Sortable data table with multi-select, viewer panel, version history strip | Visual contact sheet with previews, hero badges, inline approve/edit actions |
+| Sortable data table with multi-select, viewer panel, and version-history strip | Visual contact sheet with previews, hero badges, and inline approve / edit actions |
 
 | References | Light Theme |
 |-----------|------------|
 | ![References](docs/screenshots/03-references.png) | ![Light](docs/screenshots/04-light-theme.png) |
-| Categorized reference library with thumbnails, AI describe, batch generation | On-set outdoor mode with full tokenized light theme |
+| Categorized reference library with thumbnails, AI describe, and batch generation | On-set outdoor mode with a fully tokenized light theme |
 
 ## Quick Start
 
@@ -54,43 +73,48 @@
 git clone https://github.com/sfingali/shot-dash.git
 cd shot-dash
 
-# Install thumbnail dependency (optional — images still load at full res without it)
+# Optional: install Pillow for cached thumbnails
+# (images still load at full resolution without it)
 pip install Pillow
 
-# Optional: set OpenAI key for image generation
+# Optional: add an OpenAI key to enable image generation
 echo "OPENAI_API_KEY=sk-..." > .env
 
-# Start server
+# Run
 python3 shot_dash.py
 
-# Open in browser
+# Open
 open http://localhost:8090
 ```
 
-### CLI Options
+That's it — no build, no bundler, no database to provision.
+
+### CLI options
 
 ```bash
-python3 shot_dash.py --public          # Bind to 0.0.0.0 (accessible from network)
-python3 shot_dash.py --port 3000       # Custom port
-python3 shot_dash.py --csv path.csv    # Override CSV path
-python3 shot_dash.py --frames-dir /... # Override frames directory
+python3 shot_dash.py --public          # Bind to 0.0.0.0 (reachable on your network)
+python3 shot_dash.py --port 3000       # Serve on a custom port
+python3 shot_dash.py --csv path.csv    # Override the storyboard CSV path
+python3 shot_dash.py --frames-dir /... # Override the frames directory
 ```
+
+Path overrides (`--csv`, `--frames-dir`, and friends) apply to the running session only and are never baked into `project.json`.
 
 ## Project Structure
 
 ```
 shot-dash/
-├── shot_dash.py          # 3,426 lines — Python stdlib HTTP server
-├── index.html            # 3,824 lines — Single-page app (6 script blocks, shared scope)
+├── shot_dash.py          # ~3,426 lines — Python stdlib HTTP server
+├── index.html            # ~3,824 lines — single-page app (6 script blocks, shared scope)
 ├── docs/
 │   └── screenshots/      # Documentation screenshots
 ├── projects/             # Per-project data
 │   └── the-waif/         # Example project
 │       ├── project.json
-│       ├── hero_assets.json  # 131 hero entries with descriptions
+│       ├── hero_assets.json    # 131 hero entries with descriptions
 │       ├── storyboard_shots.csv
 │       └── shotlist.csv
-├── backups/              # Auto-backups (every 10 min for shotlist, before writes for CSV)
+├── backups/              # Auto-backups (shotlist every 10 min; CSV before each write)
 └── .env                  # OpenAI API key (optional)
 ```
 
@@ -103,49 +127,53 @@ shot-dash/
 | `g` | Generate / regenerate |
 | `e` | Edit image |
 | `d` | Duplicate |
-| `/` | Focus search filter |
+| `/` | Focus the search filter |
 | `?` | Show all shortcuts |
 | `Esc` | Close any dialog |
 
 ## Data Model
 
-Storyboards are stored as CSV with columns: `output_file`, `scene_number`, `shot_number`, `status`, `curated_description`, `hero_tags`, `verbatim_instructions`, `lens`, `generation_method`, `quality`, `estimated_cost`, `prompt`, `version_history`, `source_frame`, `iteration_count`, `endpoint`, `edit_suffix`.
+Storyboards live in a CSV with these columns:
 
-- `output_file` **is identity** — immutable unique key, version-stamped (_v1, _v2...)
-- `hero_tags` — comma-separated hero IDs, injects visual descriptions into generation prompts
-- `version_history` — JSON-encoded list of previous filenames
-- `curated_description` — the final prompt sent to the image model (assembled from verbatim instructions + hero descriptions + house style)
+`output_file`, `scene_number`, `shot_number`, `status`, `curated_description`, `hero_tags`, `verbatim_instructions`, `lens`, `generation_method`, `quality`, `estimated_cost`, `prompt`, `version_history`, `source_frame`, `iteration_count`, `endpoint`, `edit_suffix`
+
+A few fields carry more weight than the rest:
+
+- **`output_file` is the identity.** It's the immutable unique key, version-stamped (`_v1`, `_v2`, …). Renders never overwrite it.
+- **`hero_tags`** — a comma-separated list of hero IDs whose visual descriptions are injected into the generation prompt.
+- **`version_history`** — a JSON-encoded list of the shot's previous filenames.
+- **`curated_description`** — the final prompt sent to the image model, assembled from the verbatim instructions, hero descriptions, and house style.
 
 ## API
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/shots` | GET | List all storyboards |
-| `/api/create` | POST | Create new storyboard |
-| `/api/generate` | POST | Generate image for a storyboard |
+| `/api/create` | POST | Create a new storyboard |
+| `/api/generate` | POST | Generate an image for a storyboard |
 | `/api/edit` | POST | Image-to-image edit |
 | `/api/update` | POST | Update shot fields |
 | `/api/reorder` | POST | Reorder shots |
 | `/api/duplicate` | POST | Duplicate a shot |
-| `/api/export` | GET | Export as CSV/JSON |
+| `/api/export` | GET | Export as CSV / JSON |
 | `/api/thumb/frame/<path>` | GET | 200px thumbnail (cached) |
 | `/api/preview/frame/<path>` | GET | 600px preview |
 | `/api/frame/<path>` | GET | Full-resolution image |
 | `/api/ref/<path>` | GET | Reference image |
-| `/api/describe_ref` | POST | GPT-4o Vision describe |
-| `/api/generate_from_hero` | POST | Generate reference from hero description |
-| `/api/hero_create` | POST | Create hero asset |
-| `/api/hero_update` | POST | Update hero asset |
+| `/api/describe_ref` | POST | Describe an image with GPT-4o Vision |
+| `/api/generate_from_hero` | POST | Generate a reference from a hero description |
+| `/api/hero_create` | POST | Create a hero asset |
+| `/api/hero_update` | POST | Update a hero asset |
 | `/api/health` | GET | Health check |
 
 ## Architecture Notes
 
-- **Lock discipline**: CSV_LOCK (shots), SHOTLIST_LOCK (shotlist), HEROES_LOCK (hero_assets.json). Slow API calls happen outside locks. No two locks are ever held simultaneously.
-- **Overwrite guards**: Every `open(..., "wb")` path checks `os.path.exists()` first — version bumps prevent collisions, the guard catches races.
-- **Atomic writes**: All CSV/JSON mutations write to `.tmp` then `os.replace()`. No partial writes, even on crash.
-- **CLI path overrides**: `--csv`, `--frames-dir` flags apply per-session only — `api_project_update` writes on-disk settings without baking CLI overrides into `project.json`.
-- **UTF-8 everywhere**: All file I/O explicitly uses `encoding="utf-8"` — safe under any locale.
+- **Disciplined locking.** Three locks guard mutable state — `CSV_LOCK` (shots), `SHOTLIST_LOCK` (shotlist), and `HEROES_LOCK` (`hero_assets.json`). Slow API calls always run *outside* a lock, and no two locks are ever held at once, so the server stays deadlock-free under concurrent requests.
+- **Overwrite guards.** Every `open(..., "wb")` path first checks `os.path.exists()`. Version bumps prevent collisions by design; the guard is a second line of defense against races.
+- **Atomic writes.** All CSV and JSON mutations go through `.tmp` + `os.replace()`, so an interrupted write can never corrupt your data.
+- **Session-only overrides.** CLI path flags apply per-session; `api_project_update` persists on-disk settings without leaking CLI overrides into `project.json`.
+- **UTF-8 everywhere.** All file I/O explicitly sets `encoding="utf-8"`, keeping behavior identical across locales.
 
 ## License
 
-MIT
+Released under the MIT License.
