@@ -24,6 +24,18 @@
   /* type */
   --mono:ui-monospace,"Cascadia Mono","SF Mono",Consolas,monospace;
 }
+/* Light theme */
+[data-theme="light"]{
+  --bg:#f5f5f7; --surface:#fff; --surface-2:#f0f0f2; --surface-3:#e5e5ea;
+  --border:#d1d1d6; --border-strong:#aeaeb2;
+  --text:#1d1d1f; --text-dim:#6e6e73; --text-faint:#8e8e93;
+  --accent:#c47a00; --accent-strong:#b36b00; --accent-dim:rgba(196,122,0,.1);
+  --red:#d32f2f; --red-dim:rgba(211,47,47,.08);
+  --green:#2e7d32; --green-dim:rgba(46,125,50,.08);
+  --blue:#1565c0; --blue-dim:rgba(21,101,192,.08);
+  --purple:#7b1fa2; --purple-dim:rgba(123,31,162,.1);
+  --teal:#00796b; --teal-dim:rgba(0,121,107,.08);
+}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
 body{background:var(--bg);color:var(--text);font:13px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;overflow:hidden}
@@ -62,8 +74,12 @@ button{font:inherit;color:inherit}
 .stats b{font-weight:600}
 
 /* ============ Toolbar ============ */
-.toolbar{display:flex;align-items:center;gap:var(--s2);padding:var(--s2) var(--s4);background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;flex-wrap:wrap}
-.toolbar .spacer{flex:1}
+.toolbar{display:flex;align-items:center;gap:var(--s2);padding:var(--s2) var(--s4);background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;flex-wrap:wrap;row-gap:var(--s2);min-height:38px}
+.toolbar>*{flex-shrink:0}
+.toolbar .spacer{flex:1;min-width:0}
+/* On narrow screens, let the toolbar wrap naturally with tighter spacing */
+@media(max-width:1100px){.toolbar{gap:4px;padding-left:var(--s2);padding-right:var(--s2)}}
+@media(max-width:700px){.toolbar{gap:3px;padding:var(--s1) var(--s2)}}
 .count{font-size:12px;color:var(--text-dim)}
 .backup-ind{font-size:11px;color:var(--text-faint);display:flex;align-items:center;gap:6px;white-space:nowrap}
 .backup-ind .dot{width:6px;height:6px;border-radius:50%;background:var(--green);animation:blink 2.4s ease-in-out infinite}
@@ -79,6 +95,9 @@ button{font:inherit;color:inherit}
 .grid-wrap th{position:sticky;top:0;z-index:2;background:var(--surface);color:var(--text-dim);font-size:11px;text-transform:uppercase;letter-spacing:.06em;text-align:left;padding:var(--s1) var(--s2);border-bottom:1px solid var(--border-strong);cursor:pointer;white-space:nowrap;user-select:none}
 .grid-wrap th:hover{color:var(--text)}
 .grid-wrap td{padding:var(--s1) var(--s2);border-bottom:1px solid var(--border);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px;font-variant-numeric:tabular-nums}
+/* Demote the filename column — narrow, muted, truncate aggressively */
+.grid-wrap td:last-child{max-width:130px;color:var(--text-faint);font-family:var(--mono);font-size:11px}
+.grid-wrap th:last-child{min-width:60px}
 .grid-wrap tr[data-key]{cursor:pointer}
 .grid-wrap tr[data-key]:hover{background:var(--surface-2)}
 .grid-wrap tr.selected{background:var(--accent-dim)}
@@ -335,6 +354,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
   </div>
   <div class="stats" id="stats"></div>
   <button class="btn btn-ghost" data-act="help" title="Keyboard shortcuts (?)">?</button>
+  <button class="btn btn-ghost" id="themeToggle" title="Toggle light/dark theme" style="font-size:14px">☀</button>
 </div>
 
 <!-- SHOTS TAB -->
@@ -1490,6 +1510,24 @@ function initShotView(){
   S.shotView = sv;
   applyShotViewChrome();
 }
+/* Theme toggle */
+function initTheme(){
+  let t = 'dark';
+  try { const v = localStorage.getItem('shotdash.theme'); if (v === 'light' || v === 'dark') t = v; } catch (e) {}
+  applyTheme(t);
+}
+function applyTheme(t){
+  document.documentElement.setAttribute('data-theme', t);
+  const btn = $('themeToggle');
+  if (btn) btn.textContent = t === 'light' ? '🌙' : '☀';
+}
+function toggleTheme(){
+  const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+  const next = cur === 'light' ? 'dark' : 'light';
+  try { localStorage.setItem('shotdash.theme', next); } catch (e) {}
+  applyTheme(next);
+}
+$('themeToggle').addEventListener('click', toggleTheme);
 function updateBoardSelection(key){
   $('board').querySelectorAll('.tile').forEach(t =>
     t.classList.toggle('selected', t.getAttribute('data-key') === key));
@@ -1717,7 +1755,7 @@ async function batchApproveAll(){
     if (!p) return Promise.resolve();
     return api('api/update', Object.assign({field: 'status', value: 'approved'}, p));
   });
-  refreshAll().then(() => clearMultiSelection());
+  refreshShots().then(() => clearMultiSelection());
 }
 async function batchArchiveAll(){
   const keys = [...S.selectedKeys];
@@ -1727,7 +1765,7 @@ async function batchArchiveAll(){
     if (!p) return Promise.resolve();
     return api('api/archive', p);
   });
-  refreshAll().then(() => clearMultiSelection());
+  refreshShots().then(() => clearMultiSelection());
 }
 async function batchDuplicateAll(){
   const keys = [...S.selectedKeys];
@@ -1737,7 +1775,7 @@ async function batchDuplicateAll(){
     if (!p) return Promise.resolve();
     return api('api/duplicate', p);
   });
-  refreshAll().then(() => clearMultiSelection());
+  refreshShots().then(() => clearMultiSelection());
 }
 async function batchSetStatus(st){
   const keys = [...S.selectedKeys];
@@ -1749,7 +1787,7 @@ async function batchSetStatus(st){
     if (!p) return Promise.resolve();
     return api('api/update', Object.assign({field: 'status', value: st}, p));
   });
-  refreshAll().then(() => clearMultiSelection());
+  refreshShots().then(() => clearMultiSelection());
 }
 async function batchOperation(keys, fn){
   toast('Processing ' + keys.length + ' storyboards…');
@@ -1845,6 +1883,71 @@ $('grid').addEventListener('drop', async e => {
   dragKey = null;
   // Filtered view → reorder only within the visible subset (rows keep the
   // numbers the subset already owned); unfiltered → global renumbering.
+  const filtered = !!(($('search').value || '').trim() || $('statusFilter').value || $('sceneFilter').value);
+  try {
+    await api(filtered ? 'api/reorder' : 'api/reorder_all', {order: files});
+    S.sortCol = 'shot_number'; S.sortDir = 1;
+    await refreshData();
+    toast('Order saved');
+  } catch (err){ toast(err.message, {error: true}); }
+});
+
+/* Touch reorder for mobile/tablet */
+let touchDragRow = null, touchStartY = 0, touchCurrentY = 0;
+$('grid').addEventListener('touchstart', e => {
+  const tr = e.target.closest('tr[data-key]');
+  if (!tr || e.target.closest('.rowchk')){ touchDragRow = null; return; }
+  touchDragRow = tr;
+  touchStartY = e.touches[0].clientY;
+  touchCurrentY = touchStartY;
+}, {passive: false});
+$('grid').addEventListener('touchmove', e => {
+  if (!touchDragRow) return;
+  e.preventDefault();
+  touchCurrentY = e.touches[0].clientY;
+  const dy = touchCurrentY - touchStartY;
+  // Show visual feedback
+  touchDragRow.style.transform = 'translateY(' + dy + 'px)';
+  touchDragRow.style.zIndex = '5';
+  touchDragRow.style.position = 'relative';
+  touchDragRow.classList.add('dragging');
+  // Highlight drop target
+  document.querySelectorAll('#grid tr.drop-target').forEach(t => t.classList.remove('drop-target'));
+  const target = document.elementFromPoint(e.touches[0].clientX, touchCurrentY);
+  if (target){
+    const targetTr = target.closest('tr[data-key]');
+    if (targetTr && targetTr !== touchDragRow) targetTr.classList.add('drop-target');
+  }
+}, {passive: false});
+$('grid').addEventListener('touchend', async e => {
+  if (!touchDragRow) return;
+  // Reset visual state
+  touchDragRow.style.transform = '';
+  touchDragRow.style.zIndex = '';
+  touchDragRow.style.position = '';
+  document.querySelectorAll('#grid tr').forEach(tr => tr.classList.remove('dragging','drop-target'));
+  const dy = touchCurrentY - touchStartY;
+  const row = touchDragRow;
+  touchDragRow = null;
+  // Only trigger if dragged more than 15px
+  if (Math.abs(dy) < 15) return;
+  dragKey = row.getAttribute('data-key');
+  const target = document.elementFromPoint(50, touchCurrentY);
+  if (!target) return;
+  const targetTr = target.closest('tr[data-key]');
+  if (!targetTr || targetTr === row) return;
+  const targetKey = targetTr.getAttribute('data-key');
+  if (targetKey === dragKey) return;
+  const order = S.displayedKeys.slice();
+  const from = order.indexOf(dragKey), to = order.indexOf(targetKey);
+  if (from < 0 || to < 0) return;
+  order.splice(to, 0, order.splice(from, 1)[0]);
+  const files = order.map(k => {
+    const p = payloadFor(k);
+    if (!p) return null;
+    return p.output_file !== undefined ? p.output_file : {row_index: p.row_index};
+  }).filter(Boolean);
+  dragKey = null;
   const filtered = !!(($('search').value || '').trim() || $('statusFilter').value || $('sceneFilter').value);
   try {
     await api(filtered ? 'api/reorder' : 'api/reorder_all', {order: files});
@@ -2196,7 +2299,7 @@ async function createShot(){
 function openFieldEdit(key, field){
   const found = shotByKey(key);
   if (!found) return;
-  S.fieldEdit = {key, field};
+  S.fieldEdit = {key, field, prevValue: String(found.shot[field] || '')};
   $('fieldModalLabel').textContent = 'Edit ' + field.replace(/_/g, ' ');
   $('fieldModalText').value = found.shot[field] || '';
   $('fieldModalHint').textContent = field === 'hero_tags'
@@ -2207,14 +2310,24 @@ function openFieldEdit(key, field){
 }
 async function saveFieldEdit(){
   if (!S.fieldEdit) return;
-  const {key, field} = S.fieldEdit;
+  const {key, field, prevValue} = S.fieldEdit;
+  const newValue = $('fieldModalText').value;
   const p = payloadFor(key);
   if (!p){ S.fieldEdit = null; closeModal('fieldModal'); return; }
   try {
-    await api('api/edit_text', Object.assign({field, value: $('fieldModalText').value}, p));
+    await api('api/edit_text', Object.assign({field, value: newValue}, p));
     S.fieldEdit = null;
     closeModal('fieldModal');
-    toast('Saved');
+    toast('Saved — <button class="btn btn-ghost" onclick="undoFieldEdit(\'' + escA(key) + '\',\'' + escA(field) + '\',\'' + escA(prevValue) + '\')" style="padding:0 4px;font-size:11px;text-decoration:underline">Undo</button>');
+    refreshData();
+  } catch (e){ toast(e.message, {error: true}); }
+}
+async function undoFieldEdit(key, field, prevValue){
+  const p = payloadFor(key);
+  if (!p) return;
+  try {
+    await api('api/edit_text', Object.assign({field, value: prevValue}, p));
+    toast('Undone');
     refreshData();
   } catch (e){ toast(e.message, {error: true}); }
 }
@@ -3697,8 +3810,13 @@ document.addEventListener('keydown', e => {
   }
 });
 
+function refreshShots(){
+  return refreshData();
+}
+
 /* ============ Init ============ */
 initShotView();
+initTheme();
 refreshAll();
 
 </script>
