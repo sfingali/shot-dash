@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Shot Dash</title>
 <style>
@@ -241,8 +244,22 @@ textarea.d-inp{min-height:64px;resize:vertical}
 .kbd-list{display:grid;grid-template-columns:auto 1fr;gap:var(--s2) var(--s4);font-size:12px}
 kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1px solid var(--border-strong);border-bottom-width:2px;border-radius:var(--r1);padding:1px 6px;color:var(--text)}
 
+/* ============ Per-shot progress rows (rendered inside the progress dock) ==== */
+@keyframes pulse{50%{opacity:.4}}
+.bp-row{display:flex;gap:var(--s2);align-items:center;padding:3px 0;font-size:12px}
+.bp-icon{width:18px;text-align:center;font-size:14px}
+.bp-icon.bp-done{color:var(--green,#4caf50)}
+.bp-icon.bp-running{color:var(--accent);animation:pulse 1s infinite}
+.bp-icon.bp-failed{color:var(--red)}
+.bp-icon.bp-pending{color:var(--text-faint)}
+.bp-label{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bp-status{color:var(--text-dim);font-size:11px;min-width:80px;text-align:right}
+
 /* ============ Toasts ============ */
-#toasts{position:fixed;bottom:var(--s4);right:var(--s4);z-index:300;display:flex;flex-direction:column;gap:var(--s2);max-width:360px}
+/* --dock-lift is set by updateDockOffset() to the height of the progress dock
+   (0 when it is hidden) so toasts — and any other bottom-right furniture —
+   stack ABOVE the dock instead of covering it. */
+#toasts{position:fixed;bottom:calc(var(--s4) + var(--dock-lift,0px));right:var(--s4);z-index:300;display:flex;flex-direction:column;gap:var(--s2);max-width:360px;transition:bottom .15s ease}
 .toast{display:flex;align-items:flex-start;gap:var(--s3);background:var(--surface-2);border:1px solid var(--border-strong);padding:var(--s2) var(--s3);border-radius:var(--r1);font-size:13px;box-shadow:0 6px 20px rgba(0,0,0,.45);animation:pop .18s ease-out}
 @keyframes pop{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .toast.error{border-color:var(--red);color:var(--red)}
@@ -259,19 +276,54 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 @keyframes blink{50%{opacity:.25}}
 .job .t{color:var(--text-dim);font-weight:400;font-variant-numeric:tabular-nums}
 
-/* ============ Generation modal (image generate/edit in flight) ============ */
-#genOverlay{display:none;position:fixed;inset:0;background:rgba(5,6,7,.65);z-index:290;align-items:center;justify-content:center}
-#genOverlay.on{display:flex}
-#genOverlay .inner{background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--r2);padding:var(--s5);max-width:380px;width:92%;display:flex;flex-direction:column;align-items:center;gap:var(--s4);box-shadow:0 16px 48px rgba(0,0,0,.5)}
-#genOverlay .spin{width:36px;height:36px;border:3px solid rgba(255,255,255,.15);border-top-color:var(--accent);border-radius:50%;animation:spin .9s linear infinite}
+/* ============ Progress dock (all in-flight jobs, non-blocking) ============
+   Docked bottom-right. NEVER a backdrop, NEVER modal: the page stays fully
+   interactive while renders run. z-index 280 sits above page content but
+   BELOW the modal system (300) and the lightbox, so a modal always wins.
+   GOTCHA: @keyframes slide is defined ONCE, up in the Viewer section (line
+   ~121). A second definition here would shadow it — last one wins in CSS —
+   so edits to the first would have no visible effect. Don't re-add it. */
 @keyframes spin{to{transform:rotate(360deg)}}
-#genOverlay .txt{color:var(--text);font-size:14px;font-weight:600;text-align:center}
-#genOverlay .bar{width:180px;height:3px;border-radius:2px;background:rgba(255,255,255,.1);overflow:hidden}
-#genOverlay .bar i{display:block;height:100%;width:40%;background:var(--accent);animation:slide 1.2s ease-in-out infinite}
-/* GOTCHA: @keyframes slide is defined ONCE, up in the Viewer section (line
-   ~121). A second definition here previously shadowed it — last one wins in
-   CSS — so edits to the first had no visible effect. Don't re-add it. */
-#genOverlay .sub{color:var(--text-dim);font-size:11px;font-variant-numeric:tabular-nums}
+#progressDock{position:fixed;right:var(--s4);bottom:var(--s4);z-index:280;display:none;flex-direction:column;align-items:flex-end;gap:var(--s2);width:min(380px,calc(100vw - 32px))}
+#progressDock.on{display:flex}
+/* Exactly one of card / chip is visible; .min swaps them. */
+#progressDock.min .dock-card{display:none}
+#progressDock:not(.min) .dock-chip{display:none}
+
+.dock-chip{display:flex;align-items:center;gap:var(--s2);max-width:150px;min-height:36px;padding:0 var(--s3);background:var(--surface-2);border:1px solid var(--border-strong);border-radius:18px;box-shadow:0 6px 20px rgba(0,0,0,.45);cursor:pointer;font-size:12px;font-weight:600;color:var(--text)}
+.dock-chip:hover{border-color:var(--accent);color:var(--accent)}
+.dock-chip .dc-txt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;text-align:left}
+.dock-chip .dc-ok{color:var(--green);font-size:14px}
+
+.dock-card{width:100%;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--r2);box-shadow:0 12px 36px rgba(0,0,0,.45);display:flex;flex-direction:column;max-height:min(62vh,520px);overflow:hidden}
+.dock-head{display:flex;align-items:center;gap:var(--s2);padding:var(--s2) var(--s2) var(--s2) var(--s3);border-bottom:1px solid var(--border);flex-shrink:0}
+.dock-head .dh-txt{flex:1;min-width:0}
+.dock-head .dh-title{font-size:12px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dock-head .dh-sum{font-size:11px;color:var(--text-dim);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dock-btn{width:36px;height:36px;flex-shrink:0;display:flex;align-items:center;justify-content:center;background:transparent;border:1px solid transparent;border-radius:var(--r1);cursor:pointer;color:var(--text-dim);font-size:13px;line-height:1}
+.dock-btn:hover{background:var(--surface-2);color:var(--text);border-color:var(--border)}
+.dock-btn:disabled{opacity:.35;cursor:default}
+.dock-btn:disabled:hover{background:transparent;color:var(--text-dim);border-color:transparent}
+.dock-body{overflow-y:auto;padding:var(--s2) var(--s3);display:flex;flex-direction:column;gap:var(--s2)}
+
+.dock-job+.dock-job{border-top:1px solid var(--border);padding-top:var(--s2)}
+.dj-head{display:flex;align-items:center;gap:var(--s2);font-size:12px}
+.dj-label{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.dj-time{color:var(--text-dim);font-size:11px;font-variant-numeric:tabular-nums;flex-shrink:0}
+.dj-sub{font-size:11px;color:var(--text-dim);font-variant-numeric:tabular-nums;margin-top:var(--s1)}
+.dj-now{font-size:11px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dj-acts{display:flex;gap:var(--s2);margin-top:var(--s2)}
+.dj-acts .btn{min-height:36px;padding:0 var(--s3)}
+.dock-spin{width:14px;height:14px;flex-shrink:0;border:2px solid var(--border-strong);border-top-color:var(--accent);border-radius:50%;animation:spin .9s linear infinite}
+.dock-ok{color:var(--green);flex-shrink:0}
+.dock-fail{color:var(--red);flex-shrink:0}
+/* Indeterminate bar (single generate/edit) — reuses the viewer's slide keyframes. */
+.dock-bar{height:3px;border-radius:2px;background:var(--surface-3);overflow:hidden;margin-top:var(--s1)}
+.dock-bar i{display:block;height:100%;width:40%;background:var(--accent);animation:slide 1.2s ease-in-out infinite}
+/* Determinate bar (reference batches). */
+.dock-track{height:6px;border-radius:3px;background:var(--surface-3);overflow:hidden;margin-top:var(--s1)}
+.dock-track i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s ease}
+.dock-rows{max-height:34vh;overflow-y:auto;margin-top:var(--s1)}
 
 /* ============ Storyboard view toggle ============ */
 .view-toggle{display:inline-flex;border:1px solid var(--border);border-radius:var(--r1);overflow:hidden;flex-shrink:0}
@@ -570,19 +622,9 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 </div>
 </div>
 
-<div class="modal" id="batchProgressModal">
-<div class="modal-inner">
-<h3 id="batchProgressTitle">Generating reference images</h3>
-<div style="height:6px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden">
-  <i id="batchProgressBar" style="display:block;height:100%;width:0;background:var(--accent);transition:width .25s ease"></i>
-</div>
-<div class="hint" id="batchProgressCounts" style="font-variant-numeric:tabular-nums"></div>
-<div class="hint" id="batchProgressNow" style="color:var(--text);margin-top:var(--s1)"></div>
-<div class="modal-foot">
-  <button class="btn" data-act="close" data-modal="batchProgressModal">Cancel</button>
-</div>
-</div>
-</div>
+<!-- The three former progress dialogs (single generate/edit, per-shot batch,
+     reference-image batch) are gone: every one of them now renders as a job
+     inside the non-blocking #progressDock at the bottom of this file. -->
 
 <div class="modal" id="editModal">
 <div class="modal-inner">
@@ -844,12 +886,26 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 
 <div id="toasts"></div>
 <div id="jobs"></div>
-<div id="genOverlay" role="alert" aria-busy="true">
-  <div class="inner">
-    <div class="spin" aria-hidden="true"></div>
-    <div class="txt" id="genOverlayTxt">Generating image&hellip;</div>
-    <div class="bar" aria-hidden="true"><i></i></div>
-    <div class="sub" id="genOverlaySub"></div>
+<!-- Unified progress dock. Never blocks: no backdrop, no dimming, no focus
+     trap, no Escape binding — the page stays usable while jobs run. The card
+     and the chip are two states of the same widget (.min swaps them); the
+     shell is static so event delegation targets never move, only #dockBody
+     and the label text nodes are re-rendered. -->
+<div id="progressDock" role="status" aria-live="polite">
+  <button class="dock-chip" id="dockChip" type="button" title="Show progress" aria-label="Show progress">
+    <span class="dock-spin" id="dockChipIcon" aria-hidden="true"></span>
+    <span class="dc-txt" id="dockChipTxt"></span>
+  </button>
+  <div class="dock-card" id="dockCard">
+    <div class="dock-head">
+      <div class="dh-txt">
+        <div class="dh-title" id="dockTitle">Working&hellip;</div>
+        <div class="dh-sum" id="dockSummary"></div>
+      </div>
+      <button class="dock-btn" id="dockMinBtn" data-dock="min" type="button" title="Minimise to a chip" aria-label="Minimise progress">&#9472;</button>
+      <button class="dock-btn" id="dockCloseBtn" data-dock="dismiss" type="button" title="Dismiss" aria-label="Dismiss progress">&#10005;</button>
+    </div>
+    <div class="dock-body" id="dockBody"></div>
   </div>
 </div>
 <script>
@@ -1013,25 +1069,284 @@ function toast(msg, opts){
   return box;
 }
 
-/* ============ Generation overlay (long-running image generate/edit) ============ */
+/* ============ Progress dock ============
+   ONE non-blocking widget, bottom-right, that shows every in-flight job:
+     - 'single'  one generate/edit    (startJob/endJob, overlayJobs counter)
+     - 'rows'    per-shot batch       (runBatchGenerate)
+     - 'bar'     reference batch      (descGenAllRun, genFromHero)
+   Concurrent sources coexist — each is a job entry, all render together.
+   The widget NEVER dims the page, never traps focus and has no Escape
+   binding: minimising is a UI act, not a cancel, and Escape stays free for
+   the modal system. Real cancels are explicit buttons on the job itself. */
+const DOCK_AUTO_COLLAPSE = 8000;   // ms after everything settles → chip
+const DOCK_AUTO_MIN = 4000;        // ms of idle while running → chip
+const DOCK = {jobs: [], seq: 0, min: false, tick: null, auto: null, hover: false, sig: ''};
+function dockActive(){ return DOCK.jobs.filter(j => !j.done); }
+function dockGet(id){ return DOCK.jobs.find(j => j.id === id) || null; }
+/* Auto-minimise while work is in flight: the expanded card is a glance, not a
+   window. After DOCK_AUTO_MIN of no dock interaction AND no visible progress
+   change it collapses to the chip, which keeps showing live aggregate totals.
+   Hovering suspends it — they are reading. dockSig() is the 'visible count'
+   fingerprint, so a re-render that changes nothing countable (an elapsed tick,
+   a new 'Now:' label) can't keep pushing the deadline out for ever. */
+let dockAutoMinTimer = null;
+function dockSig(){
+  const t = dockTotals();
+  return [DOCK.jobs.length, t.running, t.ok, t.fail, t.total].join('|');
+}
+function dockClearAutoMin(){ clearTimeout(dockAutoMinTimer); dockAutoMinTimer = null; }
+function dockArmAutoMin(){
+  dockClearAutoMin();
+  if (DOCK.hover || DOCK.min || !dockActive().length) return;
+  dockAutoMinTimer = setTimeout(() => {
+    dockAutoMinTimer = null;
+    if (DOCK.hover || DOCK.min || !dockActive().length) return;
+    DOCK.min = true;
+    dockRender();
+  }, DOCK_AUTO_MIN);
+}
+/* Completion collapse (the pre-existing 8s rule). Kept as a function so hover
+   can defer it: expiring under the pointer just re-checks a second later. */
+function dockArmDoneCollapse(ms){
+  clearTimeout(DOCK.auto);
+  DOCK.auto = setTimeout(() => {
+    DOCK.auto = null;
+    if (dockActive().length || !DOCK.jobs.length) return;
+    if (DOCK.hover){ dockArmDoneCollapse(1000); return; }
+    DOCK.min = true;
+    dockRender();
+  }, ms);
+}
+/* Add a job and show the dock. A new job while nothing is running clears the
+   previous completed summary (and any pending auto-collapse). */
+function dockAddJob(job){
+  if (!dockActive().length){
+    DOCK.jobs = [];
+    clearTimeout(DOCK.auto); DOCK.auto = null;
+    DOCK.min = false;
+  }
+  job.id = 'dj' + (++DOCK.seq);
+  job.t0 = Date.now();
+  job.done = false;
+  job.cancelled = false;
+  DOCK.jobs.push(job);
+  dockRender();
+  dockArmAutoMin();   // a new job is fresh news — restart the idle countdown
+  if (!DOCK.tick) DOCK.tick = setInterval(dockTick, 1000);
+  return job.id;
+}
+function dockPatch(id, patch){
+  const j = dockGet(id);
+  if (!j) return;
+  Object.assign(j, patch || {});
+  dockRender();
+}
+function dockFinish(id, patch){
+  const j = dockGet(id);
+  if (!j || j.done) return;
+  Object.assign(j, patch || {});
+  j.done = true;
+  j.elapsed = Date.now() - j.t0;
+  dockRender();
+  if (!dockActive().length){
+    clearInterval(DOCK.tick); DOCK.tick = null;
+    dockClearAutoMin();   // running rule is over; the done rule takes it from here
+    dockArmDoneCollapse(DOCK_AUTO_COLLAPSE);
+  }
+}
+/* The Cancel button sets this; the ref-batch loops poll it between items. */
+function dockCancelled(id){ const j = dockGet(id); return !j || j.cancelled; }
+function dockDismiss(){
+  DOCK.jobs = [];
+  clearTimeout(DOCK.auto); DOCK.auto = null;
+  clearInterval(DOCK.tick); DOCK.tick = null;
+  dockClearAutoMin();
+  DOCK.min = false;
+  dockRender();
+}
+function fmtElapsed(ms){
+  const s = Math.round(ms / 1000);
+  return s >= 60 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : s + 's';
+}
+/* Elapsed timers only — cheap 1s update that never rebuilds the job list, so
+   scroll position and in-progress row state are untouched. */
+function dockTick(){
+  DOCK.jobs.forEach(j => {
+    const el = document.querySelector('[data-elapsed="' + j.id + '"]');
+    if (el) el.textContent = fmtElapsed(j.done ? j.elapsed : Date.now() - j.t0);
+  });
+}
+/* Aggregate across every job for the header summary and the chip. A single
+   generate/edit counts as one unit of work. */
+function dockTotals(){
+  let ok = 0, fail = 0, total = 0, running = 0, counted = false;
+  DOCK.jobs.forEach(j => {
+    if (j.kind === 'single'){
+      total += 1;
+      if (j.done) ok += 1; else running += 1;
+    } else {
+      counted = true;
+      total += j.total || 0;
+      ok += j.ok || 0;
+      fail += j.fail || 0;
+      if (!j.done) running += 1;
+    }
+  });
+  return {ok, fail, total, running, counted};
+}
+function dockJobHtml(j){
+  const icon = j.done
+    ? (j.fail ? '<span class="dock-fail">✕</span>' : '<span class="dock-ok">✓</span>')
+    : '<span class="dock-spin" aria-hidden="true"></span>';
+  const head = '<div class="dj-head">' + icon +
+    '<span class="dj-label" title="' + escA(j.title) + '">' + esc(j.title) + '</span>' +
+    '<span class="dj-time" data-elapsed="' + escA(j.id) + '">' +
+    esc(fmtElapsed(j.done ? j.elapsed : Date.now() - j.t0)) + '</span></div>';
+  let body = '';
+  if (j.kind === 'single'){
+    body = j.done ? '' : '<div class="dock-bar" aria-hidden="true"><i></i></div>';
+  } else if (j.kind === 'bar'){
+    const settled = (j.ok || 0) + (j.fail || 0);
+    const pct = j.total ? Math.round(settled / j.total * 100) : 0;
+    body = '<div class="dock-track" aria-hidden="true"><i style="width:' + pct + '%"></i></div>' +
+      '<div class="dj-sub">' + (j.ok || 0) + '/' + j.total + ' done · ' + (j.fail || 0) +
+      ' failed · ' + Math.max(0, j.total - settled) + ' queued</div>' +
+      (j.now && !j.done ? '<div class="dj-now">Now: ' + esc(j.now) + '</div>' : '');
+  } else if (j.kind === 'rows'){
+    const icons = {pending: '◌', running: '⟳', done: '✓', failed: '✕'};
+    body = '<div class="dock-rows" data-scroll="' + escA(j.id) + '">' +
+      j.rows.map(r =>
+        '<div class="bp-row"><span class="bp-icon bp-' + esc(r.status) + '">' +
+        (icons[r.status] || '◌') + '</span>' +
+        '<span class="bp-label" title="' + escA(r.label) + '">' + esc(r.label) + '</span>' +
+        '<span class="bp-status">' + esc(r.detail || '') + '</span></div>').join('') +
+      '</div>' +
+      '<div class="dj-sub">' + (j.ok || 0) + '/' + j.total + ' complete' +
+      (j.fail ? ' · ' + j.fail + ' failed' : '') + '</div>';
+  }
+  let acts = '';
+  if (!j.done && j.cancellable)
+    acts += '<button class="btn" data-dockcancel="' + escA(j.id) + '">Cancel</button>';
+  if (j.done && j.onRetry && j.fail)
+    acts += '<button class="btn" data-dockretry="' + escA(j.id) + '">Retry failed</button>';
+  return '<div class="dock-job" data-job="' + escA(j.id) + '">' + head + body +
+    (acts ? '<div class="dj-acts">' + acts + '</div>' : '') + '</div>';
+}
+function dockRender(){
+  const dock = $('progressDock');
+  if (!DOCK.jobs.length){
+    dock.classList.remove('on', 'min');
+    $('dockBody').innerHTML = '';
+    dockClearAutoMin();
+    DOCK.sig = '';
+    updateDockOffset();
+    return;
+  }
+  const active = dockActive();
+  const t = dockTotals();
+  // Header: the running job's own title when there is exactly one, otherwise
+  // a count of what is in flight.
+  // One job → its own title (so 'Reference batch cancelled' survives into the
+  // finished state); several → a count.
+  const title = active.length === 1 ? active[0].title
+    : active.length > 1 ? active.length + ' jobs running'
+    : DOCK.jobs.length === 1 ? DOCK.jobs[0].title
+    : (t.fail ? 'Finished with errors' : 'All done');
+  let summary;
+  if (active.length) summary = t.counted ? t.ok + '/' + t.total + ' complete' + (t.fail ? ' · ' + t.fail + ' failed' : '')
+    : t.running + ' running';
+  else summary = t.ok + ' complete' + (t.fail ? ', ' + t.fail + ' failed' : '');
+  $('dockTitle').textContent = title;
+  $('dockSummary').textContent = summary;
+  // ✕ dismisses the whole widget, so it is disabled while work is in flight
+  // (the old bpModal close-disabled rule, now via bpLocked()). Minimise is
+  // ALWAYS available — it is not a cancel.
+  const locked = bpLocked();
+  const close = $('dockCloseBtn');
+  close.disabled = locked;
+  close.title = locked ? 'Jobs still running' : 'Dismiss';
+  // Chip — the whole dock at a glance while collapsed, so it aggregates every
+  // job (dockTotals already sums their totals) and names how many there are
+  // when it is more than one: '2 jobs · 7/20'. Bare counts stay bare.
+  $('dockChipIcon').className = active.length ? 'dock-spin' : 'dc-ok';
+  $('dockChipIcon').textContent = active.length ? '' : (t.fail ? '✕' : '✓');
+  const jobsPrefix = DOCK.jobs.length > 1 ? DOCK.jobs.length + ' jobs · ' : '';
+  $('dockChipTxt').textContent = active.length
+    ? (t.counted ? jobsPrefix + (t.ok + t.fail) + '/' + t.total : t.running + ' running')
+    : t.ok + ' done' + (t.fail ? ' · ' + t.fail + ' failed' : '');
+  // Body — rebuilt wholesale, but per-job scroll offsets are carried over so a
+  // progress tick can't yank a list the user is reading.
+  const body = $('dockBody');
+  const scrolls = {};
+  body.querySelectorAll('[data-scroll]').forEach(el => { scrolls[el.getAttribute('data-scroll')] = el.scrollTop; });
+  const bodyTop = body.scrollTop;
+  body.innerHTML = DOCK.jobs.map(dockJobHtml).join('');
+  body.querySelectorAll('[data-scroll]').forEach(el => {
+    const v = scrolls[el.getAttribute('data-scroll')];
+    if (v != null) el.scrollTop = v;
+  });
+  body.scrollTop = bodyTop;
+  dock.classList.add('on');
+  dock.classList.toggle('min', DOCK.min);
+  // Only a render that moved a visible count counts as 'progress' for the idle
+  // timer — elapsed ticks and 'Now:' churn must not hold the card open.
+  const sig = dockSig();
+  if (sig !== DOCK.sig){ DOCK.sig = sig; dockArmAutoMin(); }
+  updateDockOffset();
+}
+/* Keep bottom-right furniture (toasts, and any future queue chip) clear of
+   the dock by publishing its height as --dock-lift. */
+function updateDockOffset(){
+  const dock = $('progressDock');
+  const h = dock.classList.contains('on') ? Math.round(dock.getBoundingClientRect().height) : 0;
+  document.documentElement.style.setProperty('--dock-lift', h ? (h + 8) + 'px' : '0px');
+}
+/* Manual expand is subject to the same idle rule — no pinned mode. */
+$('dockChip').addEventListener('click', () => { DOCK.min = false; dockRender(); dockArmAutoMin(); });
+/* Reading the card suspends auto-minimise; leaving it restarts the countdown
+   (and re-checks the completed-state collapse that hover may have deferred). */
+$('progressDock').addEventListener('mouseenter', () => { DOCK.hover = true; dockClearAutoMin(); });
+$('progressDock').addEventListener('mouseleave', () => {
+  DOCK.hover = false;
+  if (dockActive().length) dockArmAutoMin();
+  else if (DOCK.jobs.length && !DOCK.min && !DOCK.auto) dockArmDoneCollapse(DOCK_AUTO_COLLAPSE);
+});
+$('progressDock').addEventListener('click', e => {
+  dockArmAutoMin();   // any click in the dock is interaction — restart the idle timer
+  const btn = e.target.closest('[data-dock],[data-dockcancel],[data-dockretry]');
+  if (!btn) return;
+  const act = btn.getAttribute('data-dock');
+  if (act === 'min'){ DOCK.min = true; dockRender(); return; }
+  if (act === 'dismiss'){ dockDismiss(); return; }
+  const cancelId = btn.getAttribute('data-dockcancel');
+  if (cancelId){
+    const j = dockGet(cancelId);
+    if (j){ j.cancelled = true; j.title = j.title + ' — cancelling…'; dockRender(); }
+    return;
+  }
+  const retryId = btn.getAttribute('data-dockretry');
+  if (retryId){
+    const j = dockGet(retryId);
+    if (j && j.onRetry){ const fn = j.onRetry; j.onRetry = null; dockRender(); fn(); }
+  }
+});
+window.addEventListener('resize', updateDockOffset);
+
+/* ============ Single generate/edit job (dock 'single' entry) ============ */
+/* overlayJobs is still the shared in-flight counter (batches bump it too);
+   it now gates busy UI rather than an overlay. */
 let overlayJobs = 0;
 function startJob(label, key){
   if (key) S.busyKeys.add(key);
   overlayJobs++;
-  $('genOverlayTxt').textContent = /^Editing/.test(label) ? 'Editing image…' : 'Generating image…';
-  $('genOverlay').classList.add('on');
-  const t0 = Date.now();
-  const sub = () => {
-    const s = Math.round((Date.now() - t0) / 1000);
-    $('genOverlaySub').textContent = label + ' — ' + (s >= 60 ? Math.floor(s/60) + 'm ' + (s%60) + 's' : s + 's');
-  };
-  sub();
-  const tick = setInterval(sub, 1000);
+  const id = dockAddJob({kind: 'single', title: label});
   syncBusyUI();
+  let ended = false;
   return function endJob(){
-    clearInterval(tick);
+    if (ended) return;
+    ended = true;
     overlayJobs = Math.max(0, overlayJobs - 1);
-    if (!overlayJobs) $('genOverlay').classList.remove('on');
+    dockFinish(id);
     if (key) S.busyKeys.delete(key);
     syncBusyUI();
   };
@@ -1259,7 +1574,7 @@ async function fetchRefs(){
     const container = $(chipId);
     if (!container) return;
     const targetInput = chipId === 'createTagChips' ? 'newHeroes' : 'editHeroes';
-    const allHeroes = S.heroes.filter(h => !h.archived && (h.category === 'characters' || h.type === 'character' || h.type === 'character_variant'));
+    const allHeroes = S.heroes.filter(h => !h.archived);
     const chips = {}, renderChips = (filter) => {
       const q = (filter || '').trim().toLowerCase();
       container.innerHTML = '';
@@ -2104,32 +2419,29 @@ async function generateShot(){
   // (focus not in an input) launched a render and threw the full-screen
   // overlay up instantly, "skipping any modal interaction". The overlay must
   // only appear AFTER the user explicitly submits, like every other flow.
-  const ok = await confirmDlg(
+  const confirmed = await confirmDlg(
     (isRegen ? 'Regenerate' : 'Generate') + ' storyboard for scene ' + sc +
     ' at ' + q + ' quality' + (cost ? ' — est. ' + cost : '') + '?',
     isRegen ? 'Regenerate' : 'Generate');
-  if (!ok) return;
+  if (!confirmed) return;
   // Selection/busy state can change while the dialog is open — re-check so we
   // never launch against a shot the user has navigated away from.
   if (S.selectedKey !== key || S.busyKeys.has(key)) return;
-  const label = (isRegen ? 'Regenerating' : 'Generating') + ' sc ' + sc;
-  const end = startJob(label, key);
-  try {
-    const d = await api('api/generate', quality ? Object.assign({quality}, p) : p);
-    S.selectedKey = d.output_file;   // identity moves to the new version
-    toast('Generated ' + d.output_file + ' (v' + d.version + ', ' + d.size_kb + ' KB)');
-    await refreshData();
-  } catch (e){
-    // Nothing to restore here — generate has no modal; the prompt lives on
-    // the shot row itself, so a failed render loses nothing.
-    toast(e.message, {error: true});
-  } finally { end(); }
+  const {ok, fail, files} = await runBatchGenerate([found.shot]);
+  if (ok > 0 && files[0]){
+    S.selectedKey = files[0];
+    toast('Generated ' + files[0]);
+  } else if (fail > 0) {
+    toast('Generation failed', {error: true});
+  }
+  await refreshData();
 }
 function showEditPrompt(){
   if (!S.selectedKey) return;
   $('editInstrErr').classList.remove('on');
   $('editInstr').classList.remove('invalid');
-  $('editInstr').value = '';
+  // Preserve any text typed into the edit modal between opens (matches the
+  // create modal). It is only cleared on a successful submission (editShot).
   $('editHeroes').value = '';
   $('editCount').value = '1';
   $('editSuffix').value = 'Keep everything else the same: composition, lighting, palette, mood.';
@@ -2158,7 +2470,8 @@ async function editShot(){
   let heroTags = $('editHeroes').value.trim();
   let editCount = Math.min(9, Math.max(1, parseInt($('editCount').value, 10) || 1));
   closeModal('editModal');
-  $('editInstr').value = '';
+  // editInstr is intentionally NOT cleared here so text persists if the modal
+  // is reopened (create-modal behaviour); a successful edit leaves it as-is.
   $('editHeroes').value = '';
   // Quick re-fetch to ensure latest output_file (avoid 'Shot not found')
   await fetchShots();
@@ -2232,6 +2545,120 @@ async function duplicateShot(){
   } catch (e){ toast(e.message, {error: true}); }
 }
 
+/* ============ Parallel batch image generation ============ */
+/* Generate images for many shots at once, capped at GEN_BATCH_CONCURRENCY
+   in-flight requests to match the backend's GEN_CONCURRENCY (going over
+   returns 503). Errors are swallowed per-shot and counted; onProgress fires
+   after every settled request. Payloads resolve through payloadFor() at call
+   time against each shot's current (pre-generate) output_file, so S.shots must
+   NOT be refreshed while a batch is running. Returns {ok, fail, files} where
+   files are the newly written output_files (completion order, not input). */
+const GEN_BATCH_CONCURRENCY = 5;
+/* onProgress(ok, fail, results) fires after every state transition (a shot
+   entering 'running', then settling 'done'/'failed'). `results` is a fresh
+   copy of the per-shot status list in ORIGINAL INPUT ORDER — each entry is
+   {key, status, output_file, error}. Returns {ok, fail, files, results}. */
+async function batchGenerate(shots, concurrency, onProgress){
+  let ok = 0, fail = 0;
+  const files = [];
+  const total = shots.length;
+  // Resolve each shot's key up front (S.shots must not be refreshed while a
+  // batch runs) and track its status in input order.
+  const results = shots.map(s => ({
+    key: keyFor(s, S.shots.indexOf(s)), status: 'pending', output_file: '', error: ''
+  }));
+  const report = () => { if (onProgress) onProgress(ok, fail, results.map(r => Object.assign({}, r))); };
+  let cursor = 0;
+  const next = async () => {
+    while (cursor < total){
+      const i = cursor++;
+      const r = results[i];
+      const p = payloadFor(r.key);
+      if (!p){ r.status = 'failed'; r.error = 'Shot not found'; fail++; report(); continue; }
+      r.status = 'running';
+      report();
+      try {
+        const quality = $('genQualitySel').value;   // '' = project default
+        const d = await api('api/generate', quality ? Object.assign({quality}, p) : p);
+        r.status = 'done';
+        r.output_file = (d && d.output_file) || '';
+        if (r.output_file) files.push(r.output_file);
+        ok++;
+      // fail++ here is load-bearing: without it a rejected generate marked the
+      // row ✕ but left the count at 0, so the summary under-reported and the
+      // Retry failed button (gated on fail > 0) never appeared.
+      } catch (e){ r.status = 'failed'; r.error = e.message || 'Failed'; fail++; }
+      report();
+    }
+  };
+  await Promise.all(Array.from({length: Math.min(concurrency, total)}, () => next()));
+  return {ok, fail, files, results};
+}
+/* Run batchGenerate as a 'rows' job in the progress dock. Each shot gets a
+   live row (◌ pending / ⟳ running / ✓ done / ✕ failed) with a running count
+   and a Retry failed button on completion — the same content as the old
+   #bpModal, minus the blocking. Returns batchGenerate's
+   {ok, fail, files, results} — callers (genAll, createShot) still
+   destructure {ok, fail, files}. */
+async function runBatchGenerate(shots){
+  const total = shots.length;
+  const rows = shots.map((s, i) => ({
+    key: keyFor(s, S.shots.indexOf(s)),
+    label: s.shot_number
+      ? 'Sc ' + (s.scene_number || '—') + ' — ' + (s.verbatim_instructions || s.output_file || '').slice(0, 60)
+      : (s.output_file || 'Shot ' + (i + 1)),
+    status: 'pending',
+    detail: 'Pending'
+  }));
+  const titleFor = n => 'Generating ' + total + ' storyboard' + (total === 1 ? '' : 's') +
+    (n == null ? '…' : ' — ' + n + '/' + total);
+  const jobId = dockAddJob({kind: 'rows', title: titleFor(null), total, ok: 0, fail: 0, rows});
+
+  overlayJobs++;
+  syncBusyUI();
+
+  try {
+    const result = await batchGenerate(shots, GEN_BATCH_CONCURRENCY, (ok, fail, results) => {
+      const j = dockGet(jobId);
+      if (!j) return;
+      j.ok = ok; j.fail = fail;
+      j.title = titleFor(ok);
+      results.forEach(r => {
+        const row = j.rows.find(x => x.key === r.key);
+        if (!row) return;
+        row.status = r.status;
+        row.detail = r.status === 'done' ? (r.output_file || 'Done') :
+                     r.status === 'failed' ? (r.error || 'Failed') :
+                     r.status === 'running' ? 'Generating…' : 'Pending';
+      });
+      dockRender();
+    });
+
+    dockFinish(jobId, {
+      title: 'Generation complete',
+      ok: result.ok,
+      fail: result.fail,
+      // Failed shots never generated, so their pre-generate output_file (and
+      // thus their stored key) still resolves — re-collect and re-run them.
+      onRetry: result.fail > 0 ? async () => {
+        const j = dockGet(jobId);
+        const failedShots = (j ? j.rows : []).filter(r => r.status === 'failed')
+          .map(r => { const f = shotByKey(r.key); return f ? f.shot : null; })
+          .filter(Boolean);
+        if (!failedShots.length) return;
+        await runBatchGenerate(failedShots);
+        await refreshData();
+      } : null
+    });
+    return result;
+  } finally {
+    // A throw out of batchGenerate must still settle the dock entry.
+    dockFinish(jobId, {title: 'Generation stopped'});
+    overlayJobs = Math.max(0, overlayJobs - 1);
+    syncBusyUI();
+  }
+}
+
 /* ============ Create shot ============ */
 function showCreateForm(){
   $('newInstrErr').classList.remove('on');
@@ -2247,6 +2674,21 @@ function autoGenFilename(){
   $('newSceneHint').textContent = sc
     ? 'Location, characters and fountain text auto-fill from scene ' + sc + ' when known.'
     : 'Unknown scene — location will be inferred from the instructions.';
+}
+/* Resolve the current grid key for a file that was just created, tolerating
+   the v1 -> v2 output_file bump that generation applies. Matches on the live
+   output_file first, then on version_history (where the pre-generate name is
+   pushed). Returns the key, or null if the row can't be found. */
+function keyForCreatedFile(createdFile){
+  if (!createdFile) return null;
+  for (let i = 0; i < S.shots.length; i++){
+    const s = S.shots[i];
+    if ((s.output_file || '') === createdFile) return keyFor(s, i);
+    let hist = [];
+    try { hist = JSON.parse(s.version_history || '[]'); } catch (e) {}
+    if (hist.includes(createdFile)) return keyFor(s, i);
+  }
+  return null;
 }
 async function createShot(){
   const instr = $('newInstr').value.trim();
@@ -2265,21 +2707,42 @@ async function createShot(){
   const heroTags = $('newHeroes').value.trim();
   closeModal('createModal');
   try {
-    let firstFile = null;
+    const createdFiles = [];
+    // Chain after_file so multi-gen creates don't all stack at the same position
+    let afterFile = null;
+    const selFound = S.selectedKey && shotByKey(S.selectedKey);
+    if (selFound && selFound.shot.output_file) afterFile = selFound.shot.output_file;
     for (let g = 0; g < gens; g++){
       const fn = g === 0 ? fname : fname.replace(/(_v\d+)?(\.[^.]+)$/, '') + '_alt' + (g + 1) + '_v1.png';
       const body = {scene_number: sc, output_file: fn, lens, verbatim_instructions: instr, status, hero_tags: heroTags};
-      // Synthetic duplicate keys ('file::3') don't match any output_file on
-      // the server — always resolve through the shot itself.
-      const selFound = S.selectedKey && shotByKey(S.selectedKey);
-      if (selFound && selFound.shot.output_file) body.after_file = selFound.shot.output_file;
+      if (afterFile) body.after_file = afterFile;
       const d = await api('api/create', body);
-      if (!firstFile) firstFile = d.row && d.row.output_file;
+      if (d.row && d.row.output_file){ createdFiles.push(d.row.output_file); afterFile = d.row.output_file; }
     }
     toast(gens > 1 ? 'Created ' + gens + ' storyboards' : 'Storyboard created');
     $('newInstr').value = ''; $('newScene').value = ''; autoGenFilename();
+    // Load the new rows so batchGenerate can resolve their payloads, then
+    // auto-generate images for all of them in parallel (concurrency 5).
     await refreshData();
-    if (firstFile) selectShot(firstFile);
+    const toGen = createdFiles.map(f => { const r = shotByKey(f); return r ? r.shot : null; }).filter(Boolean);
+    if (toGen.length){
+      const {ok, fail, files} = await runBatchGenerate(toGen);
+      toast('Generated: ' + ok + ' ok' + (fail ? ', ' + fail + ' failed' : ''), fail && !ok ? {error: true} : {});
+      await refreshData();
+      // Select the FIRST CREATED storyboard, not the first COMPLETED one.
+      // batchGenerate returns `files` in completion order (which shot the
+      // parallel pool finished first), so files[0] is effectively random —
+      // that made the wrong shot open when creating gens > 1. Walk
+      // createdFiles in creation order instead. Generating version-bumps the
+      // output_file (v1 -> v2), so the created name no longer matches a row
+      // directly; keyForCreatedFile also checks version_history to find the
+      // row the created file became.
+      const firstKey = createdFiles.map(keyForCreatedFile).find(Boolean);
+      if (firstKey) selectShot(firstKey);
+    } else {
+      const firstKey = createdFiles.map(keyForCreatedFile).find(Boolean);
+      if (firstKey) selectShot(firstKey);
+    }
   } catch (e){
     toast(e.message, {error: true});
     const msg = (e.message || '').toLowerCase();
@@ -3355,7 +3818,8 @@ function trapTab(e){
   else if (!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); }
 }
 function openModal(id){
-  if (!overlayJobs) $('genOverlay').classList.remove('on');
+  // (Nothing to clear here any more: progress lives in the dock, which is
+  // deliberately allowed to stay on screen underneath an open modal.)
   const m = $(id);
   m.classList.add('open');
   m.setAttribute('role', 'dialog');
@@ -3366,13 +3830,27 @@ function openModal(id){
 }
 function closeModal(id){ const m = $(id); m.classList.remove('open'); m.style.display = ''; m.style.zIndex = ''; m.removeAttribute('aria-modal'); m.removeEventListener('keydown', trapTab); if (id === 'confirmModal') settleConfirm(false); if (id === 'promptModal') settlePrompt(null); }
 function anyModalOpen(){ return !!document.querySelector('.modal.open'); }
+/* Batch work is in flight. Progress is no longer a modal, so this no longer
+   guards Escape/backdrop dismissal of a dialog — it guards the dock's ✕
+   (dismiss), which stays disabled until everything has settled. Minimising
+   is always allowed: it is not a cancel. */
+function bpLocked(){ return dockActive().length > 0; }
 document.querySelectorAll('.modal').forEach(m => {
-  m.addEventListener('click', e => { if (e.target === m) closeModal(m.id); });
+  // Only a genuine backdrop click closes the modal. A `click` fires on the
+  // nearest common ancestor of its mousedown and mouseup targets, so a drag
+  // that starts inside .modal-inner (selecting text in a textarea/input) and
+  // releases over the backdrop would otherwise report e.target === m and
+  // dismiss the modal mid-interaction. Require the press to have STARTED on
+  // the backdrop too, so only a true empty-space click closes it.
+  let downOnBackdrop = false;
+  m.addEventListener('mousedown', e => { downOnBackdrop = (e.target === m); });
+  m.addEventListener('click', e => {
+    if (e.target === m && downOnBackdrop) closeModal(m.id);
+  });
 });
 // Lightbox closes on backdrop click (handled by the generic .modal handler
 // above) or the explicit ✕ button — tapping the image itself no longer
 // dismisses, so touch users can act on it without a stray tap closing it.
-$('genOverlay').addEventListener('click', e => { if (e.target === $('genOverlay')) $('genOverlay').classList.remove('on'); });
 
 /* Full-size image viewer — arrow-key navigation for reference images and
    storyboards. refNavList holds the ref files visible under the current
@@ -3574,25 +4052,15 @@ const ACTIONS = {
   genAll: async () => {
     const pending = S.shots.filter(s => s.status !== 'archived' && !s._frame_url);
     if (!pending.length) { toast('All storyboards already have images', {error: true}); return; }
-    // Use the same quality the loop below will send so the estimate matches reality.
+    // Use the same quality the batch will send so the estimate matches reality.
     const q = $('genQualitySel').value || S.settings.quality || 'medium';
     const cost = qualityCost(q);
     if (!await confirmDlg('Generate ' + pending.length + ' storyboard' + (pending.length === 1 ? '' : 's') + ' at ' + q + ' quality' + (cost ? ' — est. ' + cost + ' each' : '') + '?', 'Generate All')) return;
-    const end = startJob('Generating ' + pending.length + ' storyboards');
-    let ok = 0, fail = 0;
-    for (const s of pending) {
-      try {
-        const k = keyFor(s, S.shots.indexOf(s));
-        const p = payloadFor(k);
-        if (!p) { fail++; continue; }
-        const quality = $('genQualitySel').value;
-        const d = await api('api/generate', quality ? Object.assign({quality}, p) : p);
-        ok++;
-      } catch (e) { fail++; }
-    }
-    end();
-    toast('Generated: ' + ok + ' ok' + (fail ? ', ' + fail + ' failed' : ''));
-    refreshData();
+    // Parallel batches of GEN_BATCH_CONCURRENCY (matches backend GEN_CONCURRENCY).
+    const {ok, fail, files} = await runBatchGenerate(pending);
+    toast('Generated: ' + ok + ' ok' + (fail ? ', ' + fail + ' failed' : ''), fail && !ok ? {error: true} : {});
+    await refreshData();
+    if (files[0] && shotByKey(files[0])) selectShot(files[0]);
   },
   descGenAll: async () => {
     const cat = S.descCat;
@@ -3616,29 +4084,25 @@ const ACTIONS = {
       ' for ' + label + ' at ' + q + ' quality' + (cost ? ' — est. ' + cost + ' each' : '') + '?', 'Generate All')) return;
     const total = pending.length;
     let ok = 0, fail = 0;
-    const paint = (now) => {
-      $('batchProgressBar').style.width = Math.round((ok + fail) / total * 100) + '%';
-      $('batchProgressCounts').textContent = ok + '/' + total + ' done · ' + fail + ' failed · ' + (total - ok - fail) + ' queued';
-      if (now) $('batchProgressNow').textContent = 'Now: ' + now;
-    };
-    $('batchProgressTitle').textContent = 'Generating ' + total + ' reference image' + (total === 1 ? '' : 's') + ' for ' + label;
-    paint();
-    openModal('batchProgressModal');
-    // Closing the modal — Cancel button, Escape or backdrop — stops the loop
-    // once the in-flight request settles.
+    const jobId = dockAddJob({
+      kind: 'bar', total, ok: 0, fail: 0, now: '', cancellable: true,
+      title: 'Generating ' + total + ' reference image' + (total === 1 ? '' : 's') + ' for ' + label
+    });
+    // The dock's Cancel button stops the loop once the in-flight request
+    // settles — dismissing/minimising the dock does NOT cancel.
     let cancelled = false;
     for (const h of pending){
-      if (!$('batchProgressModal').classList.contains('open')){ cancelled = true; break; }
-      paint(h.name);
+      if (dockCancelled(jobId)){ cancelled = true; break; }
+      dockPatch(jobId, {now: h.name});
       try {
         let prompt = h.name + ': ' + h.description;
         if (stylePrompt) prompt += '. ' + stylePrompt;
         await api('api/generate_from_hero', {hero_id: h.id, prompt: prompt, quality: q});
         ok++;
       } catch (e){ fail++; }
-      paint();
+      dockPatch(jobId, {ok, fail});
     }
-    closeModal('batchProgressModal');
+    dockFinish(jobId, {ok, fail, title: cancelled ? 'Reference batch cancelled' : 'Reference images complete'});
     toast('Generated: ' + ok + ' ok' + (fail ? ', ' + fail + ' failed' : '') + (cancelled ? ' — cancelled, ' + (total - ok - fail) + ' skipped' : ''), fail && !ok ? {error: true} : {});
     await fetchRefs();
   },
@@ -3653,30 +4117,26 @@ const ACTIONS = {
     closeModal('heroGenModal');
     const total = count;
     let ok = 0, fail = 0;
-    const paint = (now) => {
-      $('batchProgressBar').style.width = Math.round((ok + fail) / total * 100) + '%';
-      $('batchProgressCounts').textContent = ok + '/' + total + ' done · ' + fail + ' failed · ' + (total - ok - fail) + ' queued';
-      if (now) $('batchProgressNow').textContent = 'Now: ' + now;
-    };
-    $('batchProgressTitle').textContent = 'Generating ' + total + ' reference image' + (total === 1 ? '' : 's') + ' from ' + hero.name;
-    paint();
-    openModal('batchProgressModal');
+    const jobId = dockAddJob({
+      kind: 'bar', total, ok: 0, fail: 0, now: '', cancellable: true,
+      title: 'Generating ' + total + ' reference image' + (total === 1 ? '' : 's') + ' from ' + hero.name
+    });
     let cancelled = false;
     try {
       for (let g = 0; g < count; g++) {
-        if (!$('batchProgressModal').classList.contains('open')){ cancelled = true; break; }
-        paint(hero.name);
+        if (dockCancelled(jobId)){ cancelled = true; break; }
+        dockPatch(jobId, {now: hero.name});
         try {
           const body = {hero_id: hero.id, prompt, apply_style: applyStyle};
           if (quality) body.quality = quality;
           await api('api/generate_from_hero', body);
           ok++;
         } catch (e){ fail++; }
-        paint();
+        dockPatch(jobId, {ok, fail});
       }
     } catch (e){ toast(e.message, {error: true}); }
     finally {
-      closeModal('batchProgressModal');
+      dockFinish(jobId, {ok, fail, title: cancelled ? 'Reference batch cancelled' : 'Reference images complete'});
       toast('Generated: ' + ok + ' ok' + (fail ? ', ' + fail + ' failed' : '') + (cancelled ? ' — cancelled' : ''), fail && !ok ? {error: true} : {});
       await fetchRefs();
     }
@@ -3773,6 +4233,9 @@ $('slExportSel').addEventListener('change', onExportChange);
 /* ============ Keyboard ============ */
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape'){
+    // Escape only ever closes MODALS. The progress dock is deliberately not
+    // in this list: a stray Escape mid-batch must not hide (or look like it
+    // aborts) work that is still running.
     document.querySelectorAll('.modal.open').forEach(m => closeModal(m.id));
     S.fieldEdit = null;
     return;
