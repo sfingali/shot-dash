@@ -1758,22 +1758,34 @@ def next_version_name(old_file, scene_number, rows=None):
     every shot in a scene would otherwise compute the SAME ``_v1`` name and
     silently overwrite each other's images / share one identity key. Pass
     ``rows`` so the v1 name is uniquified against existing output_files AND
-    files already on disk."""
+    files already on disk.
+
+    Bumping is uniquified the same way: stacked ``_copy`` suffixes let two
+    chains converge on one bumped name (``_v3_copy_copy`` -> ``_v4_copy_copy``
+    when that file is already another row's), so keep incrementing ``_vN``
+    until the name is free of both the CSV and the frames dir."""
+    taken = {(r.get("output_file") or "").strip() for r in (rows or [])}
+    fd = frames_dir()
+
+    def is_free(name):
+        return name not in taken and not os.path.exists(os.path.join(fd, name))
+
     if old_file:
         ext = os.path.splitext(old_file)[1] or ".png"
         stem = (old_file[:-len(ext)] if ext and old_file.endswith(ext)
                 else os.path.splitext(old_file)[0])
         m = re.search(r"_v(\d+)", stem)
         if m:
-            new_v = int(m.group(1)) + 1
-            new_stem = "%s_v%d%s" % (stem[:m.start()], new_v, stem[m.end():])
-            return new_stem + ext, new_v
-        return "%s_v2%s" % (stem, ext), 2
-    taken = {(r.get("output_file") or "").strip() for r in (rows or [])}
-    fd = frames_dir()
-
-    def is_free(name):
-        return name not in taken and not os.path.exists(os.path.join(fd, name))
+            # Suffix after the version token (``_copy``...) is carried over.
+            prefix, suffix, new_v = stem[:m.start()], stem[m.end():], \
+                int(m.group(1)) + 1
+        else:
+            prefix, suffix, new_v = stem, "", 2
+        candidate = "%s_v%d%s%s" % (prefix, new_v, suffix, ext)
+        while not is_free(candidate):
+            new_v += 1
+            candidate = "%s_v%d%s%s" % (prefix, new_v, suffix, ext)
+        return candidate, new_v
 
     base = "%s_sc_%s_v1.png" % (file_prefix(), scene_number or "XX")
     if is_free(base):
@@ -2824,13 +2836,22 @@ class Handler(BaseHTTPRequestHandler):
             rows, fieldnames = read_csv()
             idx, row = resolve_row(rows, data)
             new_row = {f: row.get(f, "") or "" for f in fieldnames}
+            # Names already spoken for: the CSV's output_files plus anything
+            # sitting in the frames dir, so a duplicate never lands on an
+            # orphaned file no row points at (the copy below would clobber it).
             taken = {(r.get("output_file") or "").strip() for r in rows}
+
+            def _dup_free(name):
+                return (name not in taken
+                        and not os.path.exists(os.path.join(frames_dir(),
+                                                            name)))
+
             of = (row.get("output_file") or "").strip()
             if of:
                 base, ext = os.path.splitext(of)
                 new_of = "%s_copy%s" % (base, ext)
                 n = 2
-                while new_of in taken:
+                while not _dup_free(new_of):
                     new_of = "%s_copy%d%s" % (base, n, ext)
                     n += 1
             else:
