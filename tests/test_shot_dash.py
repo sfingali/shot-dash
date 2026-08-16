@@ -6,6 +6,7 @@ socket.
 """
 
 import csv
+import json
 
 import pytest
 
@@ -64,6 +65,8 @@ def test_csv_auto_migration_adds_missing_columns(tmp_path, monkeypatch):
     # must append it in memory and pad every legacy row with "" for it.
     assert "model" in shot_dash.CSV_COLUMNS
     assert "model" in fieldnames
+    assert "carry_over" in shot_dash.CSV_COLUMNS
+    assert "carry_over" in fieldnames
     assert rows == [{
         "scene_number": "1",
         "shot_number": "1",
@@ -84,6 +87,7 @@ def test_csv_auto_migration_adds_missing_columns(tmp_path, monkeypatch):
     assert persisted["output_file"] == "shot_010_001.png"
     assert persisted["verbatim_instructions"] == ""
     assert persisted["model"] == ""
+    assert persisted["carry_over"] == ""
 
     # And an empty legacy CSV migrates to the full fieldname list as well.
     empty_csv = tmp_path / "empty.csv"
@@ -382,3 +386,86 @@ def test_csv_roundtrip_preserves_multiline_fields(isolated_csv):
     assert raw_rows[0]["fountain_text"] == (
         'He said, "No text, no watermark"\n\nThen he left.'
     )
+
+
+def test_carry_over_instruction_builder_checked_and_unchecked():
+    keys = [r["key"] for r in shot_dash.CARRY_OVER_RULES]
+    assert keys == [
+        "composition", "characters", "lighting",
+        "color_palette", "lens_look", "background_setting",
+    ]
+
+    all_checked = {k: True for k in keys}
+    instructions = shot_dash.build_carry_over_instructions(all_checked)
+    assert instructions[0] == (
+        "Keep the composition and framing IDENTICAL to the source image"
+    )
+    assert all("IDENTICAL to the source image" in i for i in instructions)
+
+    all_unchecked = {k: False for k in keys}
+    instructions = shot_dash.build_carry_over_instructions(all_unchecked)
+    assert instructions[0] == "Composition may change freely"
+    assert instructions[3] == "Color palette may change freely"
+    assert all("may change freely" in i for i in instructions)
+
+    # A JSON string is accepted too (the CSV stores this column as JSON).
+    mixed = json.dumps({"composition": False, "characters": True})
+    instructions = shot_dash.build_carry_over_instructions(mixed)
+    assert instructions[0] == "Composition may change freely"
+    assert instructions[1] == (
+        "Keep the characters IDENTICAL to the source image"
+    )
+    # Unmentioned options keep the legacy default (preserve).
+    assert instructions[2] == "Keep the lighting IDENTICAL to the source image"
+
+    # A blank/missing value defaults every box to checked, preserving the
+    # original "keep everything else the same" edit behaviour.
+    assert shot_dash.build_carry_over_instructions({}) == \
+        shot_dash.build_carry_over_instructions(all_checked)
+    assert shot_dash.build_carry_over_instructions(None) == \
+        shot_dash.build_carry_over_instructions(all_checked)
+
+
+def test_carry_over_column_migrates_and_persists(isolated_csv, isolated_frames):
+    # A legacy CSV without the carry_over column must read as "" and gain the
+    # column on the next write.
+    isolated_csv.write_text(
+        "scene_number,shot_number,output_file\n"
+        "1,1,shot_sc_01_v1.png\n",
+        encoding="utf-8",
+    )
+    with shot_dash.CSV_LOCK:
+        rows, fieldnames = shot_dash.read_csv()
+        assert "carry_over" in fieldnames
+        assert rows[0]["carry_over"] == ""
+        shot_dash.write_csv(rows, fieldnames)
+
+    with open(isolated_csv, newline="", encoding="utf-8") as f:
+        migrated = next(csv.DictReader(f))
+    assert migrated["carry_over"] == ""
+
+    # A successful edit persists the normalized JSON checkbox set on the new
+    # shot row, so re-edits default to the last used set.
+    carry_over_json = json.dumps({
+        "composition": False,
+        "characters": True,
+        "lighting": True,
+        "color_palette": True,
+        "lens_look": False,
+        "background_setting": True,
+    })
+    output_file, new_v, history = shot_dash._commit_edit(
+        "shot_sc_01_v1.png", b"edited-frame-bytes", "make it darker",
+        "medium", "gpt-image-2", carry_over_json,
+    )
+    assert output_file == "shot_sc_01_v2.png"
+    assert new_v == 2
+    # clean_version_history drops files that do not exist on disk; the
+    # source frame was only a CSV row in this test.
+    assert history == []
+
+    with shot_dash.CSV_LOCK:
+        rows, _ = shot_dash.read_csv()
+    assert rows[0]["carry_over"] == carry_over_json
+    assert json.loads(rows[0]["carry_over"])["composition"] is False
+    assert json.loads(rows[0]["carry_over"])["characters"] is True

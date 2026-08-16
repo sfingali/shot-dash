@@ -226,6 +226,9 @@ textarea.d-inp{min-height:64px;resize:vertical}
 .modal-inner .hint{font-size:11px;color:var(--text-faint);margin-top:var(--s1)}
 .modal-inner .err{font-size:12px;color:var(--red);margin-top:var(--s1);display:none}
 .modal-inner .err.on{display:block}
+.modal-inner .carry-grid{display:grid;grid-template-columns:1fr 1fr;gap:var(--s1) var(--s3)}
+.modal-inner .carry-grid label{display:flex;align-items:center;gap:var(--s2);margin:0;text-transform:none;letter-spacing:0;font-size:12px;color:var(--text);cursor:pointer}
+.modal-inner .carry-grid input{width:auto;margin:0;flex:0 0 auto;accent-color:var(--accent)}
 .modal-foot{display:flex;gap:var(--s2);justify-content:flex-end;margin-top:var(--s4)}
 .modal-full-img{max-width:95vw;max-height:95vh;border-radius:var(--r1)}
 .img-nav-hint{position:absolute;bottom:var(--s3);left:50%;transform:translateX(-50%);font-size:11px;color:var(--text-dim);background:rgba(11,12,14,.7);padding:2px 10px;border-radius:9px;pointer-events:none}
@@ -632,7 +635,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 <h3>Image-to-image edit</h3>
 <div class="field"><label for="editInstr">What should change?</label>
   <textarea id="editInstr" placeholder="e.g. remove the lamp on the nightstand; make the window darker"></textarea>
-  <div class="hint">Composition, lighting, palette and mood are preserved automatically. Takes 1&ndash;3 minutes.</div>
+  <div class="hint">Choose what stays locked below. Takes 1&ndash;3 minutes.</div>
   <div class="err" id="editInstrErr">Describe the edit first.</div>
 </div>
 <div class="field"><label for="editHeroes">Hero assets</label>
@@ -640,9 +643,20 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
   <div class="hint" style="margin-top:var(--s1)">Click to add — separate multiple with commas:</div>
   <div id="editTagChips" class="card-row" style="margin-top:var(--s1);gap:3px"></div>
 </div>
+<div class="field"><label>What should stay locked?</label>
+  <div class="carry-grid">
+    <label><input type="checkbox" id="co_composition" checked> Composition (framing/angles)</label>
+    <label><input type="checkbox" id="co_characters" checked> Characters</label>
+    <label><input type="checkbox" id="co_lighting" checked> Lighting</label>
+    <label><input type="checkbox" id="co_color_palette" checked> Color palette</label>
+    <label><input type="checkbox" id="co_lens_look" checked> Lens / look</label>
+    <label><input type="checkbox" id="co_background_setting" checked> Background / setting</label>
+  </div>
+  <div class="hint">Checked = keep it identical to the source image. Unchecked = that element may change freely.</div>
+</div>
 <div class="field"><label for="editSuffix">Edit behaviour</label>
-  <input id="editSuffix" value="Keep everything else the same: composition, lighting, palette, mood.">
-  <div class="hint">Change this to control what stays locked. Delete for maximum freedom.</div>
+  <input id="editSuffix" value="">
+  <div class="hint">Optional extra instructions appended after the carry-over choices.</div>
 </div>
 <div class="field"><label for="editQuality">Quality</label>
   <select id="editQuality"></select>
@@ -973,6 +987,32 @@ const S = {
 };
 const $ = id => document.getElementById(id);
 const DEFAULT_IMAGE_MODEL = 'gpt-image-2';
+const CARRY_OVER_FIELDS = [
+  {key:'composition', label:'Composition (framing/angles)'},
+  {key:'characters', label:'Characters'},
+  {key:'lighting', label:'Lighting'},
+  {key:'color_palette', label:'Color palette'},
+  {key:'lens_look', label:'Lens / look'},
+  {key:'background_setting', label:'Background / setting'}
+];
+function carryOverFromModal(){
+  const co = {};
+  CARRY_OVER_FIELDS.forEach(f => { co[f.key] = $('co_' + f.key).checked; });
+  return co;
+}
+function parseCarryOver(v){
+  if (v && typeof v === 'object') return v;
+  if (v && typeof v === 'string'){
+    try { return JSON.parse(v); } catch (e){ return null; }
+  }
+  return null;
+}
+function setCarryOverModal(co){
+  CARRY_OVER_FIELDS.forEach(f => {
+    const el = $('co_' + f.key);
+    if (el) el.checked = (co && typeof co[f.key] === 'boolean') ? co[f.key] : true;
+  });
+}
 const SHOT_COLS = ['shot_number','scene_number','status','characters','hero_tags','location','lens','generation_method','iteration_count','estimated_cost','verbatim_instructions','output_file'];
 const COL_LABELS = {shot_number:'#',scene_number:'Sc',status:'Status',characters:'Characters',hero_tags:'Heroes',location:'Location',lens:'Lens',generation_method:'Method',iteration_count:'v',estimated_cost:'$',verbatim_instructions:'Instructions',output_file:'File'};
 const NUMERIC_COLS = new Set(['shot_number','scene_number','iteration_count','generation_number']);
@@ -2469,9 +2509,10 @@ function showEditPrompt(){
   // create modal). It is only cleared on a successful submission (editShot).
   $('editHeroes').value = '';
   $('editCount').value = '1';
-  $('editSuffix').value = 'Keep everything else the same: composition, lighting, palette, mood.';
+  $('editSuffix').value = '';
   const shot = S.selectedKey && shotByKey(S.selectedKey);
   $('editModel').value = (shot && shot.shot.model) || DEFAULT_IMAGE_MODEL;
+  setCarryOverModal(parseCarryOver(shot && shot.shot.carry_over));
   updateEditCost();
   // openModal adds the .open class (so Escape/backdrop dismissal and
   // anyModalOpen() work) and clears any stuck generation overlay. The old
@@ -2497,6 +2538,8 @@ async function editShot(){
   const model = $('editModel').value || DEFAULT_IMAGE_MODEL;
   let heroTags = $('editHeroes').value.trim();
   let editCount = Math.min(9, Math.max(1, parseInt($('editCount').value, 10) || 1));
+  const editSuffix = $('editSuffix').value.trim();
+  const carryOver = carryOverFromModal();
   closeModal('editModal');
   // editInstr is intentionally NOT cleared here so text persists if the modal
   // is reopened (create-modal behaviour); a successful edit leaves it as-is.
@@ -2514,7 +2557,7 @@ async function editShot(){
     // now-stale key that no longer matches any row's output_file.
     let curPayload = latestP;
     for (let g = 0; g < editCount; g++) {
-      const body = Object.assign({edit_instructions: instr, edit_suffix: $('editSuffix').value.trim(), model}, curPayload);
+      const body = Object.assign({edit_instructions: instr, edit_suffix: editSuffix, carry_over: carryOver, model}, curPayload);
       if (quality) body.quality = quality;
       if (heroTags) body.hero_tags = heroTags;
       const d = await api('api/edit', body);
@@ -2536,6 +2579,8 @@ async function editShot(){
       $('editInstr').value = instr;
       $('editHeroes').value = heroTags || '';
       $('editCount').value = String(editCount);
+      $('editSuffix').value = editSuffix;
+      setCarryOverModal(carryOver);
     }
   } finally { end(); }
 }
