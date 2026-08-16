@@ -75,6 +75,13 @@ button{font:inherit;color:inherit}
 .proj .select{max-width:170px}
 .stats{font-size:12px;color:var(--text-dim);display:flex;gap:var(--s3);white-space:nowrap}
 .stats b{font-weight:600}
+/* ============ Costs panel ============ */
+.cost-hero{display:flex;align-items:baseline;gap:var(--s3);padding:var(--s4);background:var(--surface);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:2}
+.cost-total{font-size:26px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums;line-height:1}
+.cost-section h3{color:var(--accent);font-size:12px;text-transform:uppercase;letter-spacing:.1em;padding:var(--s4) var(--s4) var(--s1)}
+.cost-section table{width:100%;border-collapse:collapse}
+.cost-section th{position:sticky;top:64px;z-index:1;background:var(--surface);color:var(--text-dim);font-size:11px;text-transform:uppercase;letter-spacing:.06em;text-align:left;padding:var(--s1) var(--s2);border-bottom:1px solid var(--border-strong)}
+.cost-section td{padding:var(--s1) var(--s2);border-bottom:1px solid var(--border);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
 
 /* ============ Toolbar ============ */
 .toolbar{display:flex;align-items:center;gap:var(--s2);padding:var(--s2) var(--s4);background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;flex-wrap:wrap;row-gap:var(--s2);min-height:38px}
@@ -401,6 +408,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
     <button class="tab active" data-tab="shots" id="tabBtnShots">Storyboards <span class="n" id="shotsCount"></span></button>
     <button class="tab" data-tab="refs" id="tabBtnRefs">References <span class="n" id="refsCount"></span></button>
     <button class="tab" data-tab="shotlist" id="tabBtnShotlist">Shotlist <span class="n" id="slCount"></span></button>
+    <button class="tab" data-tab="costs" id="tabBtnCosts">Costs</button>
     <button class="tab" data-tab="archive" id="tabBtnArchive">Archive <span class="n" id="archCount"></span></button>
   </div>
   <div class="proj">
@@ -533,6 +541,36 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
     <div class="grid-wrap" id="slWrap">
       <table><thead id="slHead"></thead><tbody id="slBody"></tbody></table>
       <div class="empty-state" id="slEmpty" style="display:none"></div>
+    </div>
+  </div>
+</div>
+
+<!-- COSTS TAB -->
+<div id="tabCosts" class="content">
+  <div class="col">
+    <div class="toolbar">
+      <span class="count" id="costsSummary">Generated spend across non-archived storyboards</span>
+      <span class="spacer"></span>
+      <button class="btn btn-ghost" data-act="refresh">&#8635; Refresh</button>
+    </div>
+    <div class="grid-wrap" id="costsWrap">
+      <div class="cost-hero" id="costHero"></div>
+      <div class="cost-section">
+        <h3>By scene</h3>
+        <table><thead><tr><th>Scene</th><th>Cost</th><th>Shots</th></tr></thead><tbody id="costSceneBody"></tbody></table>
+      </div>
+      <div class="cost-section">
+        <h3>By character</h3>
+        <table><thead><tr><th>Character</th><th>Cost</th><th>Shots</th></tr></thead><tbody id="costCharacterBody"></tbody></table>
+      </div>
+      <div class="cost-section">
+        <h3>By model</h3>
+        <table><thead><tr><th>Model</th><th>Cost</th><th>Shots</th></tr></thead><tbody id="costModelBody"></tbody></table>
+      </div>
+      <div class="cost-section">
+        <h3>By day</h3>
+        <table><thead><tr><th>Date</th><th>Cost</th><th>Shots</th></tr></thead><tbody id="costDayBody"></tbody></table>
+      </div>
     </div>
   </div>
 </div>
@@ -966,6 +1004,7 @@ const S = {
   qualities: [],        // valid quality levels from the server
   costs: {},            // quality -> per-image cost string ('$0.07')
   models: [],           // image models from the server [{id, label}]
+  costsData: null,      // /api/costs rollup (grand total + group tables)
   canonScenes: [],      // [{id, label}] parsed from the fountain canon
   selectedKey: null,    // output_file, or 'row:N' for shots without one
   selectedKeys: new Set(), // multi-select set for batch actions
@@ -1516,7 +1555,7 @@ async function resumeDurableJob(job){
 }
 
 /* ============ Tabs ============ */
-const TABS = ['shots','refs','shotlist','archive'];
+const TABS = ['shots','refs','shotlist','costs','archive'];
 function switchTab(t){
   if (!TABS.includes(t)) return;
   TABS.forEach(x => {
@@ -1526,6 +1565,7 @@ function switchTab(t){
   });
   if (t === 'refs') renderRefs();
   if (t === 'shotlist') renderShotlist();
+  if (t === 'costs') fetchCosts();
   if (t === 'archive') renderArchive();
 }
 
@@ -1763,7 +1803,38 @@ async function fetchShotlist(){
   renderShotlist();
   updateBadges();
 }
+function money(v){ return '$' + (Number(v) || 0).toFixed(2); }
+function costRows(rows, keyName, labelFn){
+  if (!rows || !rows.length) return '<tr><td colspan="3" class="count">No data</td></tr>';
+  return rows.map(r => {
+    const key = r[keyName] || '';
+    const label = labelFn ? labelFn(key) : key;
+    return '<tr><td>' + esc(label || '—') + '</td><td>' + money(r.cost) + '</td><td>' + r.shots + '</td></tr>';
+  }).join('');
+}
+function renderCosts(d){
+  d = d || {};
+  const n = d.shot_count || 0;
+  $('costHero').innerHTML =
+    '<div class="cost-total">' + money(d.total_cost) + '</div>' +
+    '<div class="count">' + n + ' non-archived shot' + (n === 1 ? '' : 's') + '</div>';
+  $('costsSummary').textContent = 'Generated spend — ' + money(d.total_cost) + ' across ' + n + ' non-archived shot' + (n === 1 ? '' : 's');
+  $('costSceneBody').innerHTML = costRows(d.by_scene, 'scene_number', v => v ? 'Scene ' + v : '');
+  $('costCharacterBody').innerHTML = costRows(d.by_character, 'character', heroLabel);
+  $('costModelBody').innerHTML = costRows(d.by_model, 'model');
+  $('costDayBody').innerHTML = costRows(d.by_day, 'date');
+}
+async function fetchCosts(){
+  try {
+    const d = await api('api/costs');
+    S.costsData = d;
+    renderCosts(d);
+  } catch (e){
+    toast(e.message, {error: true});
+  }
+}
 function refreshData(){
+  fetchCosts();
   return Promise.all([fetchShots(), fetchRefs(), fetchShotlist()]).then(() => {
     if (S.selectedKey && shotByKey(S.selectedKey)) selectShot(S.selectedKey, true);
     else clearViewer();

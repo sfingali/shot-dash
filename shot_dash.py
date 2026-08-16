@@ -1007,7 +1007,8 @@ CSV_COLUMNS = [
     "fountain_description", "fountain_text", "iteration_history",
     "characters", "location", "generation_method", "iteration_count",
     "source_frame", "estimated_cost", "prompt", "output_file", "status",
-    "endpoint", "version_history", "hero_tags", "shotlist_ref", "carry_over",
+    "created_at", "endpoint", "version_history", "hero_tags", "shotlist_ref",
+    "carry_over",
 ]
 
 
@@ -1035,6 +1036,81 @@ def read_csv():
             if r.get(c) is None:
                 r[c] = ""
     return rows, fieldnames
+
+
+def parse_cost(value):
+    """Return an estimated_cost value as a float. Accepts '$0.07', '0.07',
+    numeric values, and blanks (0.0 for anything unparsable)."""
+    if value is None:
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    raw = str(value).strip().replace("$", "").replace(",", "")
+    if not raw:
+        return 0.0
+    try:
+        return float(raw)
+    except ValueError:
+        return 0.0
+
+
+def _cost_bucket(buckets, key, cost):
+    """Accumulate ``cost`` into a {key: {'cost': float, 'shots': int}} map."""
+    if key not in buckets:
+        buckets[key] = {"cost": 0.0, "shots": 0}
+    buckets[key]["cost"] += cost
+    buckets[key]["shots"] += 1
+
+
+def _cost_rollup(buckets, key_name):
+    """Convert a bucket map into a list sorted by cost descending (ties by
+    key ascending) for stable, deterministic responses and tables."""
+    return sorted(
+        ({"cost": round(v["cost"], 2), "shots": v["shots"],
+          key_name: k} for k, v in buckets.items()),
+        key=lambda item: (-item["cost"], str(item[key_name])),
+    )
+
+
+def aggregate_costs(rows):
+    """Aggregate estimated_cost over all non-archived shots.
+
+    Returns total_cost plus rollups by scene_number, character (hero_tags),
+    model, and day (created_at date). Each shot's cost is attributed to every
+    hero tag it carries, so character rollup sums can exceed total_cost when
+    shots have multiple heroes — that is expected for a spend-by-character
+    view. Archived shots (status == 'archived') are excluded entirely.
+    """
+    scene_buckets, character_buckets = {}, {}
+    model_buckets, day_buckets = {}, {}
+    total = 0.0
+    shot_count = 0
+    for r in rows:
+        if (r.get("status") or "").strip().lower() == "archived":
+            continue
+        cost = parse_cost(r.get("estimated_cost"))
+        total += cost
+        shot_count += 1
+        _cost_bucket(scene_buckets,
+                     (r.get("scene_number") or "").strip(), cost)
+        _cost_bucket(model_buckets,
+                     (r.get("model") or "").strip(), cost)
+        created = (r.get("created_at") or "").strip()
+        _cost_bucket(day_buckets, created[:10], cost)
+        seen = set()
+        for tag in shot_hero_tags(r):
+            if tag in seen:
+                continue
+            seen.add(tag)
+            _cost_bucket(character_buckets, tag, cost)
+    return {
+        "total_cost": round(total, 2),
+        "shot_count": shot_count,
+        "by_scene": _cost_rollup(scene_buckets, "scene_number"),
+        "by_character": _cost_rollup(character_buckets, "character"),
+        "by_model": _cost_rollup(model_buckets, "model"),
+        "by_day": _cost_rollup(day_buckets, "date"),
+    }
 
 
 def _write_csv_file(path, rows, fieldnames):
@@ -2316,6 +2392,8 @@ def _commit_edit(old_file, img_bytes, edit_prompt, quality=None,
         shot["prompt"] = edit_prompt
         shot["source_frame"] = old_file  # the file this edit was actually based on
         shot["iteration_count"] = str(new_v)
+        if not shot.get("created_at"):
+            shot["created_at"] = time.strftime("%Y-%m-%d")
         if carry_over is not None:
             shot["carry_over"] = carry_over
         history = clean_version_history(shot)
@@ -2390,6 +2468,8 @@ def generate_shot(data, batch_id=None, batch_file=None):
             shot["generation_method"] = shot.get("generation_method") or "generate"
             shot["estimated_cost"] = QUALITY_COST.get(quality, "$0.07")
             shot["iteration_count"] = str(new_v)
+            if not shot.get("created_at"):
+                shot["created_at"] = time.strftime("%Y-%m-%d")
             if not shot.get("lens"):
                 shot["lens"] = "28mm"
             if not shot.get("endpoint"):
@@ -2696,6 +2776,11 @@ class Handler(BaseHTTPRequestHandler):
 
         elif path == "/api/health":
             self._json({"ok": True, "time": time.time()})
+
+        elif path == "/api/costs":
+            with CSV_LOCK:
+                rows, _ = read_csv()
+            self._json(aggregate_costs(rows))
 
         elif path == "/favicon.ico":
             self._respond(204, "image/x-icon", b"")
@@ -3028,6 +3113,8 @@ class Handler(BaseHTTPRequestHandler):
                 new_row["status"] = "pending"
             if not new_row.get("model"):
                 new_row["model"] = DEFAULT_MODEL
+            if not new_row.get("created_at"):
+                new_row["created_at"] = time.strftime("%Y-%m-%d")
             sc = new_row.get("scene_number", "")
             existing = [safe_int(r.get("shot_number")) for r in rows
                         if r.get("scene_number") == sc]
@@ -3454,6 +3541,7 @@ class Handler(BaseHTTPRequestHandler):
             new_row["version_history"] = "[]"
             new_row["shotlist_ref"] = ""
             new_row["shot_number"] = row.get("shot_number", "1")
+            new_row["created_at"] = time.strftime("%Y-%m-%d")
             src = None
             fd = frames_dir()
             if of:
@@ -3522,6 +3610,7 @@ class Handler(BaseHTTPRequestHandler):
         row.update(data)
         row.setdefault("status", "pending")
         row.setdefault("generation_method", "generate")
+        row.setdefault("created_at", time.strftime("%Y-%m-%d"))
         return row
 
     # === GENERATE FROM HERO ===
