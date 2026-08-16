@@ -1211,6 +1211,17 @@ function dockDismiss(){
   DOCK.min = false;
   dockRender();
 }
+function dockRemove(id){
+  const idx = DOCK.jobs.findIndex(j => j.id === id);
+  if (idx >= 0) DOCK.jobs.splice(idx, 1);
+  if (!DOCK.jobs.length){
+    clearTimeout(DOCK.auto); DOCK.auto = null;
+    clearInterval(DOCK.tick); DOCK.tick = null;
+    dockClearAutoMin();
+    DOCK.min = false;
+  }
+  dockRender();
+}
 function fmtElapsed(ms){
   const s = Math.round(ms / 1000);
   return s >= 60 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : s + 's';
@@ -1272,6 +1283,8 @@ function dockJobHtml(j){
       (j.fail ? ' · ' + j.fail + ' failed' : '') + '</div>';
   }
   let acts = '';
+  if (j.resumable)
+    acts += '<button class="btn" data-dockresume="' + escA(j.id) + '">Resume</button>';
   if (!j.done && j.cancellable)
     acts += '<button class="btn" data-dockcancel="' + escA(j.id) + '">Cancel</button>';
   if (j.done && j.onRetry && j.fail)
@@ -1360,7 +1373,7 @@ $('progressDock').addEventListener('mouseleave', () => {
 });
 $('progressDock').addEventListener('click', e => {
   dockArmAutoMin();   // any click in the dock is interaction — restart the idle timer
-  const btn = e.target.closest('[data-dock],[data-dockcancel],[data-dockretry]');
+  const btn = e.target.closest('[data-dock],[data-dockcancel],[data-dockretry],[data-dockresume]');
   if (!btn) return;
   const act = btn.getAttribute('data-dock');
   if (act === 'min'){ DOCK.min = true; dockRender(); return; }
@@ -1369,6 +1382,12 @@ $('progressDock').addEventListener('click', e => {
   if (cancelId){
     const j = dockGet(cancelId);
     if (j){ j.cancelled = true; j.title = j.title + ' — cancelling…'; dockRender(); }
+    return;
+  }
+  const resumeId = btn.getAttribute('data-dockresume');
+  if (resumeId){
+    const j = dockGet(resumeId);
+    if (j && j.resumable){ j.resumable = false; dockRender(); resumeDurableJob(j); }
     return;
   }
   const retryId = btn.getAttribute('data-dockretry');
@@ -1428,13 +1447,72 @@ function trackJob(jobId, label){
       setTimeout(poll, 2500); return;
     }
     chip.remove();
-    const nOk = (j.files || []).length, nErr = (j.errors || []).length;
+    // j.files is either a list of completed filenames (legacy in-memory
+    // jobs) or the durable per-file records [{file,status,error,result}].
+    const fileObjs = (j.files || []).filter(f => typeof f === 'object');
+    const nOk = (j.files || []).filter(f => typeof f === 'string' ? true : f.status === 'done').length;
+    const errs = (j.errors || []).slice();
+    fileObjs.forEach(f => { if (f.status === 'failed' && f.error) errs.push(f.error); });
+    const nErr = errs.length;
     toast(label + ' finished — ' + nOk + ' updated' + (nErr ? ', ' + nErr + ' failed' : ''),
           nErr ? {error: true} : {});
-    if (nErr && j.errors[0]) toast(j.errors[0], {error: true});
+    if (nErr && errs[0]) toast(errs[0], {error: true});
     refreshData();
   };
   poll();
+}
+
+/* ============ Durable batch jobs (crash recovery) ============ */
+function batchKindLabel(kind){
+  return kind === 'generate_all' ? 'generate all'
+    : kind === 'mass_regen' ? 'mass regen'
+    : kind === 'ref_variations' ? 'ref variations'
+    : (kind || 'batch');
+}
+/* On load / project switch, look for durable jobs whose status never reached
+   'completed' and whose last update predates this server start. Show them as
+   dismissed-able rows in the progress dock with a Resume action. */
+async function loadInterruptedJobs(){
+  let d;
+  try { d = await api('api/jobs'); }
+  catch (e){ return; }
+  (d.jobs || []).forEach(j => {
+    if (!j.interrupted) return;
+    if (DOCK.jobs.some(dj => dj.jobId === j.id)) return;
+    const files = j.files || [];
+    const rows = files.map(f => ({
+      key: f.file,
+      label: f.file,
+      status: f.status === 'done' ? 'done' : (f.status === 'failed' ? 'failed' : 'pending'),
+      detail: f.status === 'done' ? (f.result || 'Done')
+        : f.status === 'failed' ? (f.error || 'Failed')
+        : 'Pending'
+    }));
+    const id = dockAddJob({
+      kind: 'rows',
+      title: 'Interrupted batch — ' + batchKindLabel(j.kind),
+      total: j.total || rows.length,
+      ok: j.done || 0,
+      fail: j.fail || 0,
+      rows,
+      jobId: j.id,
+      resumable: true
+    });
+    dockPatch(id, {done: true, elapsed: 0});
+    if (!dockActive().length){ clearInterval(DOCK.tick); DOCK.tick = null; }
+  });
+}
+async function resumeDurableJob(job){
+  try {
+    const d = await api('api/jobs/resume', {job_id: job.jobId});
+    dockRemove(job.id);
+    toast('Resume queued: ' + d.count + ' incomplete file' + (d.count === 1 ? '' : 's'));
+    trackJob(d.job_id, 'Resumed ' + batchKindLabel(job.kind));
+  } catch (e){
+    toast(e.message, {error: true});
+    const j = dockGet(job.id);
+    if (j){ j.resumable = true; dockRender(); }
+  }
 }
 
 /* ============ Tabs ============ */
@@ -1692,7 +1770,7 @@ function refreshData(){
   }).catch(e => toast(e.message, {error: true}));
 }
 function refreshAll(){
-  return fetchProjects().then(() => Promise.all([refreshData(), fetchCanon()]))
+  return fetchProjects().then(() => Promise.all([refreshData(), fetchCanon(), loadInterruptedJobs()]))
     .catch(e => toast(e.message, {error: true}));
 }
 function renderStats(){
@@ -2631,7 +2709,7 @@ const GEN_BATCH_CONCURRENCY = 5;
    entering 'running', then settling 'done'/'failed'). `results` is a fresh
    copy of the per-shot status list in ORIGINAL INPUT ORDER — each entry is
    {key, status, output_file, error}. Returns {ok, fail, files, results}. */
-async function batchGenerate(shots, concurrency, onProgress){
+async function batchGenerate(shots, concurrency, onProgress, batchId){
   let ok = 0, fail = 0;
   const files = [];
   const total = shots.length;
@@ -2655,6 +2733,10 @@ async function batchGenerate(shots, concurrency, onProgress){
         const model = $('genModelSel').value || DEFAULT_IMAGE_MODEL;
         const body = Object.assign({model}, p);
         if (quality) body.quality = quality;
+        if (batchId){
+          body.batch_id = batchId;
+          body.batch_file = p.output_file || ('row_index:' + p.row_index);
+        }
         const d = await api('api/generate', body);
         r.status = 'done';
         r.output_file = (d && d.output_file) || '';
@@ -2678,20 +2760,43 @@ async function batchGenerate(shots, concurrency, onProgress){
    destructure {ok, fail, files}. */
 async function runBatchGenerate(shots){
   const total = shots.length;
-  const rows = shots.map((s, i) => ({
-    key: keyFor(s, S.shots.indexOf(s)),
-    label: s.shot_number
-      ? 'Sc ' + (s.scene_number || '—') + ' — ' + (s.verbatim_instructions || s.output_file || '').slice(0, 60)
-      : (s.output_file || 'Shot ' + (i + 1)),
-    status: 'pending',
-    detail: 'Pending'
-  }));
+  const rows = shots.map((s, i) => {
+    const key = keyFor(s, S.shots.indexOf(s));
+    const p = payloadFor(key);
+    return {
+      key,
+      label: s.shot_number
+        ? 'Sc ' + (s.scene_number || '—') + ' — ' + (s.verbatim_instructions || s.output_file || '').slice(0, 60)
+        : (s.output_file || 'Shot ' + (i + 1)),
+      status: 'pending',
+      detail: 'Pending',
+      batch_file: p ? (p.output_file || ('row_index:' + p.row_index)) : ''
+    };
+  });
   const titleFor = n => 'Generating ' + total + ' storyboard' + (total === 1 ? '' : 's') +
     (n == null ? '…' : ' — ' + n + '/' + total);
   const jobId = dockAddJob({kind: 'rows', title: titleFor(null), total, ok: 0, fail: 0, rows});
 
   overlayJobs++;
   syncBusyUI();
+
+  // Durable crash-recovery: ask the server to persist this batch's queue
+  // before the first /api/generate fires. If the server rejects the record,
+  // the batch still runs exactly as it did before (best effort).
+  let batchId = null;
+  try {
+    const queuedFiles = rows.map(r => r.batch_file).filter(Boolean);
+    if (queuedFiles.length === total){
+      const start = await api('api/jobs/start', {
+        kind: 'generate_all',
+        files: queuedFiles,
+        title: titleFor(null),
+        quality: $('genQualitySel').value || S.settings.quality || 'medium',
+        model: $('genModelSel').value || DEFAULT_IMAGE_MODEL
+      });
+      batchId = start.job_id;
+    }
+  } catch (e){ /* non-fatal: fall back to the old non-durable behaviour */ }
 
   try {
     const result = await batchGenerate(shots, GEN_BATCH_CONCURRENCY, (ok, fail, results) => {
@@ -2708,7 +2813,7 @@ async function runBatchGenerate(shots){
                      r.status === 'running' ? 'Generating…' : 'Pending';
       });
       dockRender();
-    });
+    }, batchId);
 
     dockFinish(jobId, {
       title: 'Generation complete',
