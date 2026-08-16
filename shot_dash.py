@@ -931,6 +931,57 @@ def find_row_by_file(rows, output_file):
     return None, None
 
 
+def find_row_by_file_or_history(rows, output_file):
+    """Return the row currently owning ``output_file``.
+
+    A shot's current output_file changes every time a concurrent
+    generate/edit commits a new version. The old filename is moved into
+    version_history, so a request that started from ``_v1`` can still find
+    its shot after another request has already bumped it to ``_v2``.
+    Current-output_file matches win; otherwise a single version_history
+    match is followed. Raises ApiError if the version is ambiguous.
+    """
+    target = (output_file or "").strip()
+    if not target:
+        return None, None
+    idx, row = find_row_by_file(rows, target)
+    if idx is not None:
+        return idx, row
+    matches = []
+    for i, r in enumerate(rows):
+        try:
+            history = json.loads(r.get("version_history") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            history = []
+        if not isinstance(history, list):
+            history = []
+        if target in [str(h or "").strip() for h in history]:
+            matches.append((i, r))
+    if not matches:
+        return None, None
+    if len(matches) > 1:
+        raise ApiError("Multiple shots claim version " + target, 409)
+    return matches[0]
+
+
+def resolve_shot_row(rows, data):
+    """Resolve a shot for a generate/edit request.
+
+    output_file is the preferred key, but a concurrent request may have
+    already bumped the shot while this request was in flight. In that case
+    the requested filename lives in version_history, so follow it to the
+    current row instead of 404ing/409ing a request that targeted the same
+    shot only a moment earlier.
+    """
+    output_file = (data.get("output_file") or "").strip()
+    if output_file:
+        idx, row = find_row_by_file_or_history(rows, output_file)
+        if idx is None:
+            raise ApiError("Shot not found: " + output_file, 404)
+        return idx, row
+    return resolve_row(rows, data)
+
+
 def resolve_row(rows, data):
     """Locate a shot by output_file (preferred — stable across client-side
     sorting) or row_index (CSV order). Raises ApiError if not found.
@@ -1940,6 +1991,40 @@ def next_version_name(old_file, scene_number, rows=None, location=""):
     return "%s_%d%s" % (stem, n, ext), 1
 
 
+MAX_VERSION_CLAIMS = 16
+
+
+def _claim_version_file(shot, old_file, rows, img_bytes):
+    """Allocate the next version name and atomically create the file.
+
+    next_version_name() is a pure check; O_CREAT|O_EXCL turns the
+    subsequent file creation into an atomic claim, so even a writer that
+    skips CSV_LOCK cannot sneak into the chosen name. If the claim loses,
+    re-run the bump so the loser advances past the now-existing file.
+
+    REQUIRES: caller holds CSV_LOCK (so ``rows`` and the shot row are
+    stable for the duration of the allocation).
+    """
+    fd = frames_dir()
+    os.makedirs(fd, exist_ok=True)
+    last_candidate = None
+    for _ in range(MAX_VERSION_CLAIMS):
+        output_file, new_v = next_version_name(
+            old_file, shot.get("scene_number", "XX"), rows,
+            location=shot.get("location"))
+        last_candidate = output_file
+        out_path = os.path.join(fd, output_file)
+        try:
+            fh = os.open(out_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            continue
+        with os.fdopen(fh, "wb") as of:
+            of.write(img_bytes)
+        return output_file, new_v
+    raise ApiError("Version file already exists after %d attempts: %s"
+                   % (MAX_VERSION_CLAIMS, last_candidate), 409)
+
+
 def push_version(shot, old_file):
     """Append old_file to the shot's version_history JSON list.
     CONTRACT: version_history is stored in the CSV as a JSON-encoded list
@@ -2036,23 +2121,20 @@ def _commit_edit(old_file, img_bytes, edit_prompt, quality=None,
     model = model if model in IMAGE_MODELS else active_model()
     with CSV_LOCK:
         rows, fieldnames = read_csv()
-        idx, shot = find_row_by_file(rows, old_file)
+        # A concurrent generate/edit may have already bumped this shot
+        # while our OpenAI call was in flight; the old filename now lives
+        # in version_history. Follow that chain to the current row so both
+        # in-flight requests succeed with distinct versions instead of one
+        # 409ing on a stale identity.
+        idx, shot = find_row_by_file_or_history(rows, old_file)
         if idx is None:
             raise ApiError("Shot vanished during edit: " + old_file, 409)
-        output_file, new_v = next_version_name(
-            old_file, shot.get("scene_number", "XX"), rows,
-            location=shot.get("location"))
-        fd = frames_dir()
-        out_path = os.path.join(fd, output_file)
-        os.makedirs(fd, exist_ok=True)
-        # Guard against clobbering an existing frame: a concurrent
-        # generate/edit on this shot may have already written this version
-        # name (both readers saw the same _vN under a prior lock).
-        if os.path.exists(out_path):
-            raise ApiError("Version file already exists: " + output_file, 409)
-        with open(out_path, "wb") as of:
-            of.write(img_bytes)
-        push_version(shot, old_file)
+        current_file = (shot.get("output_file") or "").strip()
+        if not current_file:
+            raise ApiError("Shot has no image to edit")
+        output_file, new_v = _claim_version_file(
+            shot, current_file, rows, img_bytes)
+        push_version(shot, current_file)
         shot["output_file"] = output_file
         shot["status"] = "edited"
         shot["generation_method"] = "edit"
@@ -2061,7 +2143,7 @@ def _commit_edit(old_file, img_bytes, edit_prompt, quality=None,
         shot["quality"] = quality
         shot["model"] = model
         shot["prompt"] = edit_prompt
-        shot["source_frame"] = old_file
+        shot["source_frame"] = old_file  # the file this edit was actually based on
         shot["iteration_count"] = str(new_v)
         if carry_over is not None:
             shot["carry_over"] = carry_over
@@ -2660,7 +2742,7 @@ class Handler(BaseHTTPRequestHandler):
     def api_generate(self, data):
         with CSV_LOCK:
             rows, fieldnames = read_csv()
-            idx, shot = resolve_row(rows, data)
+            idx, shot = resolve_shot_row(rows, data)
             # Fresh shots arrive with no curated_description (the create
             # flow never sets it) — seed it from the verbatim instructions
             # plus scene autofill BEFORE the prompt builder checks it, and
@@ -2673,7 +2755,6 @@ class Handler(BaseHTTPRequestHandler):
                     write_csv(rows, fieldnames)
             prompt = build_generation_prompt(shot)
             identity = (shot.get("output_file") or "").strip()
-            scene = shot.get("scene_number", "XX")
             # Capture a content signature so a blank-output_file shot (which can
             # only be re-resolved by volatile row_index) can be validated after
             # the multi-minute API call — a concurrent insert/delete could shift
@@ -2687,7 +2768,14 @@ class Handler(BaseHTTPRequestHandler):
         with CSV_LOCK:
             rows, fieldnames = read_csv()
             if identity:
-                idx, shot = resolve_row(rows, {"output_file": identity})
+                # A concurrent generate/edit may have bumped this shot
+                # while our OpenAI call was in flight; the identity we
+                # captured now lives in version_history. Follow it to the
+                # current row so both requests succeed with distinct
+                # versions instead of one 404ing/409ing on a stale key.
+                idx, shot = find_row_by_file_or_history(rows, identity)
+                if idx is None:
+                    raise ApiError("Shot not found: " + identity, 404)
             else:
                 idx, shot = resolve_row(rows, data)
                 # row_index is an index into raw CSV order; if the CSV changed
@@ -2696,19 +2784,8 @@ class Handler(BaseHTTPRequestHandler):
                 if _shot_signature(shot) != row_sig:
                     raise ApiError("Shot changed during generation — retry", 409)
             old_file = (shot.get("output_file") or "").strip()
-            output_file, new_v = next_version_name(
-                old_file, scene, rows, location=shot.get("location"))
-            fd = frames_dir()
-            out_path = os.path.join(fd, output_file)
-            os.makedirs(fd, exist_ok=True)
-            # Never overwrite an existing frame: a blank-output_file shot could
-            # otherwise collide with a sibling's v1, and a concurrent render
-            # could collide on the same _vN. Fail loudly instead (matches the
-            # reference-image write guard).
-            if os.path.exists(out_path):
-                raise ApiError("Version file already exists: " + output_file, 409)
-            with open(out_path, "wb") as of:
-                of.write(img_bytes)
+            output_file, new_v = _claim_version_file(
+                shot, old_file, rows, img_bytes)
             if old_file:
                 push_version(shot, old_file)
             shot["status"] = "generated"
@@ -2746,7 +2823,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("Missing edit_instructions")
         with CSV_LOCK:
             rows, fieldnames = read_csv()
-            idx, shot = resolve_row(rows, data)
+            idx, shot = resolve_shot_row(rows, data)
             old_file = (shot.get("output_file") or "").strip()
             if not old_file:
                 raise ApiError("Shot has no image to edit")
