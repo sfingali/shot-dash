@@ -745,6 +745,74 @@ def shot_hero_tags(shot):
             if t.strip()]
 
 
+# -- Consistency contact-sheet helpers --------------------------------------
+# The Consistency tab flags drift by comparing a shot's curated_description
+# against the first two "significant" words of the tagged hero's description.
+# Significant means alphabetic, at least three letters, and not a structural
+# or common English function word. Hero descriptions in this app start with
+# VARIANT — <name> (Sc. ...), so skipping the structural words lands on the
+# variant-specific terms (motel, divorce, cabin, mechanic, arrival, ...).
+HERO_KEYWORD_STOP_WORDS = {
+    "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "for",
+    "with", "from", "by", "as", "is", "are", "was", "were", "be", "been",
+    "his", "her", "their", "its", "that", "this", "these", "those", "then",
+    "than", "over", "under", "into", "onto", "across", "through", "between",
+    "during", "before", "after", "all", "each", "every", "some", "any", "no",
+    "not", "none", "one", "two", "three", "first", "second",
+    # Structural words used by hero description templates.
+    "variant", "common", "base", "shared", "invariant", "variants",
+}
+
+_HERO_KEYWORD_RE = re.compile(r"[a-z]+(?:['\-][a-z]+)*")
+
+
+def hero_description_keywords(hero):
+    """Return the first two significant words of a hero's description.
+
+    Used by the Consistency tab drift flag. Words are lowercased alphabetic
+    tokens of at least three letters, excluding common English function words
+    and the structural words in hero description templates.
+    """
+    desc = (hero.get("description") or "").lower()
+    keywords = []
+    for match in _HERO_KEYWORD_RE.finditer(desc):
+        word = match.group(0).strip("'-")
+        if len(word) < 3:
+            continue
+        if word in HERO_KEYWORD_STOP_WORDS:
+            continue
+        keywords.append(word)
+        if len(keywords) == 2:
+            break
+    return keywords
+
+
+def shot_mentions_hero_keywords(shot, hero):
+    """Return True when the shot's curated_description mentions at least one
+    of the hero's two significant description keywords. A hero with no
+    description keywords cannot be drift-checked, so the shot passes.
+    """
+    keywords = hero_description_keywords(hero)
+    if not keywords:
+        return True
+    text = (shot.get("curated_description") or "").lower()
+    return any(k in text for k in keywords)
+
+
+def shots_tagged_with_hero(rows, hero):
+    """Return every non-archived shot tagged with hero (by id or name),
+    sorted by shot_number ascending (numeric, stable for CSV order)."""
+    hero_id = hero.get("id")
+    hero_name = hero.get("name")
+    tagged = [
+        r for r in rows
+        if (r.get("status") or "").strip().lower() != "archived"
+        and (hero_id in shot_hero_tags(r) or hero_name in shot_hero_tags(r))
+    ]
+    tagged.sort(key=lambda r: safe_int(r.get("shot_number"), 0))
+    return tagged
+
+
 def hero_fragments(shot):
     """Prompt fragments for every hero tagged on the shot — this is what
     keeps a hero asset looking the same across generations."""

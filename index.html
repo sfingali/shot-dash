@@ -385,6 +385,34 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 /* Touch devices have no hover — always expose the tile checkbox */
 @media (hover: none){.tile-check{opacity:1}}
 
+/* ============ Consistency contact sheet ============ */
+.consistency-wrap{flex:1;overflow:auto;min-height:0;padding:var(--s4)}
+.consistency-anchor{display:flex;align-items:center;gap:var(--s4);background:var(--surface);border:1px solid var(--border);border-radius:var(--r2);padding:var(--s3);margin-bottom:var(--s4)}
+.consistency-anchor img{width:220px;height:auto;max-height:160px;object-fit:cover;border:1px solid var(--border-strong);border-radius:var(--r1);background:#000;flex-shrink:0}
+.consistency-anchor .c-anchor-body{min-width:0}
+.consistency-anchor .c-anchor-name{font-size:15px;font-weight:700;color:var(--text)}
+.consistency-anchor .c-anchor-meta{font-size:11px;color:var(--text-dim);margin-top:var(--s1)}
+.consistency-anchor .c-anchor-desc{font-size:12px;color:var(--text-dim);line-height:1.5;max-height:80px;overflow:hidden;margin-top:var(--s1)}
+.consistency-anchor .c-anchor-keywords{font-size:11px;color:var(--accent);margin-top:var(--s1);font-family:var(--mono)}
+.consistency-groups{display:flex;flex-direction:column;gap:var(--s4)}
+.c-group-head{display:flex;align-items:baseline;gap:var(--s2);margin-bottom:var(--s2);color:var(--text-dim);font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em}
+.c-group-head .c-shot-count{font-weight:400;color:var(--text-faint);font-size:11px}
+.c-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:var(--s3)}
+.c-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r2);overflow:hidden;cursor:pointer;display:flex;flex-direction:column;transition:transform .12s,border-color .12s,box-shadow .12s}
+.c-card:hover{transform:translateY(-2px);border-color:var(--border-strong);box-shadow:0 6px 22px rgba(0,0,0,.45)}
+.c-card .c-thumb{position:relative;width:100%;aspect-ratio:16/9;background:#000;overflow:hidden}
+.c-card .c-thumb img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .15s}
+.c-card:hover .c-thumb img{transform:scale(1.03)}
+.c-card .c-thumb .c-noimg{display:flex;align-items:center;justify-content:center;height:100%;font-size:26px;opacity:.45}
+.c-card .c-ov{position:absolute;top:var(--s2);left:var(--s2);right:var(--s2);display:flex;gap:4px;z-index:1;align-items:flex-start}
+.c-card .c-ov .pill{box-shadow:0 1px 4px rgba(0,0,0,.6)}
+.c-card .c-ov .c-shot{background:rgba(11,12,14,.82);color:var(--text)}
+.c-card .c-drift{margin-left:auto;background:rgba(224,92,92,.92);color:#fff;box-shadow:0 1px 4px rgba(0,0,0,.6)}
+.c-card .c-body{padding:var(--s2) var(--s3);display:flex;flex-direction:column;gap:var(--s1)}
+.c-card .c-scene{font-size:11px;color:var(--text-faint)}
+.c-card .c-file{font-size:10px;color:var(--text-faint);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c-card .c-curated{font-size:11px;color:var(--text-dim);line-height:1.45;max-height:44px;overflow:hidden}
+
 /* ============ Responsive ============ */
 @media(max-width:960px){
   .viewer{flex-direction:column;max-height:60vh;overflow-y:auto}
@@ -409,6 +437,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
     <button class="tab" data-tab="refs" id="tabBtnRefs">References <span class="n" id="refsCount"></span></button>
     <button class="tab" data-tab="shotlist" id="tabBtnShotlist">Shotlist <span class="n" id="slCount"></span></button>
     <button class="tab" data-tab="costs" id="tabBtnCosts">Costs</button>
+    <button class="tab" data-tab="consistency" id="tabBtnConsistency">Consistency</button>
     <button class="tab" data-tab="archive" id="tabBtnArchive">Archive <span class="n" id="archCount"></span></button>
   </div>
   <div class="proj">
@@ -571,6 +600,26 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
         <h3>By day</h3>
         <table><thead><tr><th>Date</th><th>Cost</th><th>Shots</th></tr></thead><tbody id="costDayBody"></tbody></table>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- CONSISTENCY TAB -->
+<div id="tabConsistency" class="content">
+  <div class="col">
+    <div class="toolbar">
+      <label for="consistencyHeroSel" style="font-size:12px;color:var(--text-dim)">Character</label>
+      <select id="consistencyHeroSel" class="select" title="Choose a hero asset to review for visual drift">
+        <option value="">Choose a character…</option>
+      </select>
+      <span class="count" id="consistencySummary"></span>
+      <span class="spacer"></span>
+      <button class="btn btn-ghost" data-act="refresh" title="Reload from disk">&#8635; Refresh</button>
+    </div>
+    <div class="consistency-wrap" id="consistencyWrap">
+      <div class="empty-state" id="consistencyEmpty" style="display:none"></div>
+      <div class="consistency-anchor" id="consistencyAnchor" style="display:none"></div>
+      <div class="consistency-groups" id="consistencyGroups"></div>
     </div>
   </div>
 </div>
@@ -1555,7 +1604,7 @@ async function resumeDurableJob(job){
 }
 
 /* ============ Tabs ============ */
-const TABS = ['shots','refs','shotlist','costs','archive'];
+const TABS = ['shots','refs','shotlist','costs','consistency','archive'];
 function switchTab(t){
   if (!TABS.includes(t)) return;
   TABS.forEach(x => {
@@ -1566,6 +1615,7 @@ function switchTab(t){
   if (t === 'refs') renderRefs();
   if (t === 'shotlist') renderShotlist();
   if (t === 'costs') fetchCosts();
+  if (t === 'consistency') renderConsistency();
   if (t === 'archive') renderArchive();
 }
 
@@ -1725,6 +1775,7 @@ async function fetchShots(){
   renderShots();
   renderArchive();
   updateBadges();
+  if ($('tabConsistency').classList.contains('active')) renderConsistency();
 }
 async function fetchRefs(){
   const [refs, arch, cats, heroes] = await Promise.all([
@@ -1748,6 +1799,7 @@ async function fetchRefs(){
   renderRefs();
   renderArchive();
   renderStats();
+  if ($('tabConsistency').classList.contains('active')) renderConsistency();
   // Populate clickable hero tag chips for both modals — filterable by typing
   ['createTagChips','editTagChips'].forEach(chipId => {
     const container = $(chipId);
@@ -2480,6 +2532,140 @@ $('grid').addEventListener('touchend', async e => {
     await refreshData();
     toast('Order saved');
   } catch (err){ toast(err.message, {error: true}); }
+});
+
+/* ============ Consistency contact sheet ============ */
+const HERO_KEYWORD_STOP_WORDS = new Set([
+  'the','a','an','and','or','of','to','in','on','at','for','with','from','by','as',
+  'is','are','was','were','be','been','his','her','their','its','that','this',
+  'these','those','then','than','over','under','into','onto','across','through',
+  'between','during','before','after','all','each','every','some','any','no','not',
+  'none','one','two','three','first','second',
+  'variant','common','base','shared','invariant','variants'
+]);
+function consistencyHeroes(){
+  return S.heroes.filter(h => !h.archived)
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+}
+function heroDescriptionKeywords(hero){
+  const desc = (hero.description || '').toLowerCase();
+  const words = desc.match(/[a-z]+(?:['-][a-z]+)*/g) || [];
+  const out = [];
+  for (const w of words){
+    const clean = w.replace(/^['-]+|['-]+$/g, '');
+    if (clean.length < 3) continue;
+    if (HERO_KEYWORD_STOP_WORDS.has(clean)) continue;
+    out.push(clean);
+    if (out.length === 2) break;
+  }
+  return out;
+}
+function shotMentionsHeroKeywords(shot, hero){
+  const kws = heroDescriptionKeywords(hero);
+  if (!kws.length) return true;
+  const text = (shot.curated_description || '').toLowerCase();
+  return kws.some(k => text.includes(k));
+}
+function currentConsistencyHero(){
+  const sel = $('consistencyHeroSel');
+  if (!sel.value) return null;
+  return heroById(sel.value) || S.heroes.find(h => h.id === sel.value || h.name === sel.value) || null;
+}
+function consistencyContactShots(hero){
+  if (!hero) return [];
+  const list = [];
+  S.shots.forEach((s, i) => {
+    if ((s.status || '') === 'archived') return;
+    const tags = splitTags(s.hero_tags);
+    if (tags.includes(hero.id) || tags.includes(hero.name)) list.push({s, idx: i});
+  });
+  list.sort((a, b) => (parseFloat(a.s.shot_number) || 0) - (parseFloat(b.s.shot_number) || 0));
+  return list;
+}
+function consistencyCardHtml(s, key, hero){
+  const thumb = s._frame_url
+    ? '<img loading="lazy" src="' + s._frame_url + '" alt="">'
+    : '<div class="c-noimg">🎞️</div>';
+  const drift = shotMentionsHeroKeywords(s, hero)
+    ? ''
+    : '<span class="pill c-drift" title="curated_description does not mention the hero description keywords">check</span>';
+  return '<div class="c-card" data-key="' + escA(key) + '">' +
+    '<div class="c-thumb">' + thumb +
+      '<div class="c-ov"><span class="pill c-shot">#' + esc(s.shot_number || '—') + '</span>' + drift + '</div>' +
+    '</div>' +
+    '<div class="c-body">' +
+      '<div class="c-scene">Scene ' + esc(s.scene_number || '—') + ' &middot; ' + statusPill(s.status) + '</div>' +
+      (s.curated_description ? '<div class="c-curated">' + esc(String(s.curated_description).substring(0, 180)) + '</div>' : '') +
+      '<div class="c-file">' + esc(s.output_file || 'row ' + key) + '</div>' +
+    '</div>' +
+  '</div>';
+}
+function renderConsistency(){
+  const sel = $('consistencyHeroSel');
+  const cur = sel.value;
+  const heroes = consistencyHeroes();
+  sel.innerHTML = '<option value="">Choose a character…</option>' +
+    heroes.map(h => '<option value="' + escA(h.id) + '">' + esc(h.name) + '</option>').join('');
+  sel.value = heroes.some(h => h.id === cur) ? cur : '';
+  const hero = currentConsistencyHero();
+  const empty = $('consistencyEmpty');
+  const anchor = $('consistencyAnchor');
+  const groups = $('consistencyGroups');
+  const summary = $('consistencySummary');
+  if (!hero){
+    anchor.style.display = 'none';
+    groups.innerHTML = '';
+    summary.textContent = '';
+    empty.style.display = 'block';
+    empty.innerHTML = '<div class="big">Choose a character</div>Pick a hero asset to build a contact sheet of every storyboard tagged with it.';
+    return;
+  }
+  const shots = consistencyContactShots(hero);
+  summary.textContent = shots.length + ' tagged shot' + (shots.length === 1 ? '' : 's');
+  const kws = heroDescriptionKeywords(hero);
+  const heroImg = hero.thumb_file || hero.ref_image;
+  let anchorImg = '';
+  if (heroImg){
+    anchorImg = '<img loading="lazy" src="api/thumb/ref/' + encodeURIComponent(heroImg) + '" alt="">';
+  } else {
+    const first = shots.find(x => x.s._frame_url);
+    if (first) anchorImg = '<img loading="lazy" src="' + first.s._frame_url + '" alt="">';
+  }
+  anchor.style.display = 'flex';
+  anchor.innerHTML =
+    (anchorImg || '') +
+    '<div class="c-anchor-body">' +
+      '<div class="c-anchor-name">' + esc(hero.name) + '</div>' +
+      '<div class="c-anchor-meta">' + esc(hero.type || 'asset') + ' · ' + esc(hero.id) + ' · ' + shots.length + ' tagged shot' + (shots.length === 1 ? '' : 's') + '</div>' +
+      (kws.length ? '<div class="c-anchor-keywords">Drift keywords: ' + esc(kws.join(', ')) + '</div>' : '') +
+      (hero.description ? '<div class="c-anchor-desc">' + esc(String(hero.description).substring(0, 300)) + '</div>' : '') +
+    '</div>';
+  if (!shots.length){
+    groups.innerHTML = '';
+    empty.style.display = 'block';
+    empty.innerHTML = '<div class="big">No tagged shots</div>This hero has no non-archived storyboards yet. Tag it on a storyboard and it will appear here.';
+    return;
+  }
+  empty.style.display = 'none';
+  const byShot = new Map();
+  shots.forEach(x => {
+    const sn = (x.s.shot_number || '').trim() || '—';
+    if (!byShot.has(sn)) byShot.set(sn, []);
+    byShot.get(sn).push(x);
+  });
+  groups.innerHTML = [...byShot.entries()].map(([sn, list]) =>
+    '<div class="c-group">' +
+      '<div class="c-group-head">Shot ' + esc(sn) + ' <span class="c-shot-count">' + list.length + ' version' + (list.length === 1 ? '' : 's') + '</span></div>' +
+      '<div class="c-grid">' + list.map(x => consistencyCardHtml(x.s, keyFor(x.s, x.idx), hero)).join('') + '</div>' +
+    '</div>').join('');
+}
+$('consistencyHeroSel').addEventListener('change', renderConsistency);
+$('consistencyGroups').addEventListener('click', e => {
+  const card = e.target.closest('.c-card[data-key]');
+  if (!card) return;
+  const key = card.getAttribute('data-key');
+  switchTab('shots');
+  selectShot(key);
 });
 
 /* ============ Viewer ============ */

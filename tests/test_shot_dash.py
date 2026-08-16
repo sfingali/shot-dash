@@ -948,3 +948,88 @@ def test_cost_aggregation_over_fixture_rows():
     assert [r["cost"] for r in agg["by_character"]] == [0.09, 0.07]
     assert [r["cost"] for r in agg["by_model"]] == [0.26, 0.02]
     assert [r["cost"] for r in agg["by_day"]] == [0.19, 0.09]
+
+
+def _shot_row(**kw):
+    """Build a full CSV_COLUMNS row with defaults, for consistency tests."""
+    row = {c: "" for c in shot_dash.CSV_COLUMNS}
+    row.update(kw)
+    return row
+
+
+def test_shots_tagged_with_hero_filters_and_sorts():
+    hero = {
+        "id": "hero_1",
+        "name": "Ben — Motel / Divorce",
+        "type": "character",
+        "description": "VARIANT — MOTEL / DIVORCE (Sc. 11–21): The lowest.",
+    }
+    rows = [
+        _shot_row(scene_number="1", shot_number="10", hero_tags="hero_1",
+                  status="generated"),
+        _shot_row(scene_number="1", shot_number="2", hero_tags="Ben — Motel / Divorce",
+                  status="approved"),
+        _shot_row(scene_number="2", shot_number="3", hero_tags="Other",
+                  status="generated"),
+        _shot_row(scene_number="3", shot_number="4", hero_tags="hero_1",
+                  status="archived"),
+        _shot_row(scene_number="4", shot_number="1", hero_tags="ben",  # wrong case
+                  status="generated"),
+    ]
+
+    tagged = shot_dash.shots_tagged_with_hero(rows, hero)
+
+    assert [r["shot_number"] for r in tagged] == ["2", "10"]
+    assert all(r["status"] != "archived" for r in tagged)
+    assert all(
+        hero["id"] in shot_dash.shot_hero_tags(r)
+        or hero["name"] in shot_dash.shot_hero_tags(r)
+        for r in tagged
+    )
+
+
+def test_hero_description_keywords_skips_stop_words_and_short_words():
+    hero = {
+        "id": "hero_1",
+        "name": "Ben — Motel / Divorce",
+        "description": (
+            "VARIANT — MOTEL / DIVORCE (Sc. 11–21): The lowest, most "
+            "civilian register. COMMON BASE (invariant, shared by all "
+            "variants): Jonathan Rhys Meyers — cast."
+        ),
+    }
+    assert shot_dash.hero_description_keywords(hero) == [
+        "motel", "divorce"
+    ]
+
+    # Short words and function words are skipped.
+    short = {
+        "id": "hero_x",
+        "name": "X",
+        "description": "An old red car of the night.",
+    }
+    assert shot_dash.hero_description_keywords(short) == ["old", "red"]
+
+
+def test_shot_mentions_hero_keywords():
+    hero = {
+        "id": "hero_1",
+        "name": "Ben — Motel / Divorce",
+        "description": "VARIANT — MOTEL / DIVORCE (Sc. 11–21): The lowest.",
+    }
+    mentions = _shot_row(
+        curated_description="Ben in a cheap motel room at night.",
+    )
+    misses = _shot_row(
+        curated_description="A man sits alone in a cheap room at night.",
+    )
+    blank = _shot_row(curated_description="")
+
+    assert shot_dash.shot_mentions_hero_keywords(mentions, hero) is True
+    assert shot_dash.shot_mentions_hero_keywords(misses, hero) is False
+    assert shot_dash.shot_mentions_hero_keywords(blank, hero) is False
+
+    # A hero with no description keywords cannot be checked, so it passes.
+    no_keywords = {"id": "hero_none", "name": "N", "description": "An"}
+    assert shot_dash.hero_description_keywords(no_keywords) == []
+    assert shot_dash.shot_mentions_hero_keywords(misses, no_keywords) is True
