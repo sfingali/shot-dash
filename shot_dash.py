@@ -240,7 +240,9 @@ CSV_LOCK = threading.Lock()
 SHOTLIST_LOCK = threading.Lock()
 HEROES_LOCK = threading.Lock()
 JOBS_LOCK = threading.Lock()
+DURABLE_JOBS_LOCK = threading.Lock()
 PROJECT_LOCK = threading.Lock()
+SERVER_STARTED_AT = None  # set in main(); used to detect interrupted batches
 
 # CLI flags override the paths of the project loaded at startup only.
 # Re-applying them after every project switch paired e.g. a --csv override
@@ -530,6 +532,162 @@ def file_prefix():
     return active_project().get("file_prefix") or "shot"
 
 
+# -- Durable batch jobs ------------------------------------------------------
+# Every multi-file batch (generate-all, mass regen, ref variations) gets a
+# JSON record under the active project's jobs/ directory so a server crash
+# mid-batch cannot lose the queue. Records are written atomically (tmp +
+# os.replace) and updated after each file settles; /api/jobs lists them and
+# /api/jobs/resume re-queues the incomplete files through the normal
+# generation/edit path.
+
+
+def jobs_dir():
+    return os.path.join(PROJECTS_DIR, active_project().get("name", "the-waif"),
+                        "jobs")
+
+
+def new_job_id(kind):
+    return "%s_%d_%s" % (kind, int(time.time() * 1000), os.urandom(4).hex())
+
+
+def durable_job_path(job_id):
+    """Filesystem path for a job record. job_id is validated to be a single
+    path component so resume/lookup can never escape the jobs directory."""
+    safe = str(job_id or "").strip()
+    if not safe or "/" in safe or "\\" in safe or safe in (".", ".."):
+        raise ApiError("Invalid job id: %r" % (job_id or ""), 400)
+    return os.path.join(jobs_dir(), safe + ".json")
+
+
+def _job_record(job_id, kind, files, meta=None):
+    now = time.time()
+    job = {
+        "id": job_id,
+        "kind": kind,
+        "status": "running",
+        "total": len(files),
+        "done": 0,
+        "fail": 0,
+        "files": [{"file": str(f or "").strip(), "status": "pending",
+                   "error": "", "result": ""} for f in files],
+        "created": now,
+        "updated": now,
+        "finished": None,
+    }
+    if meta:
+        for k, v in meta.items():
+            if k not in ("id", "kind", "status", "total", "done", "fail",
+                         "files", "created", "updated", "finished"):
+                job[k] = v
+    return job
+
+
+def save_durable_job(job):
+    """Atomically persist a job record: write a .tmp then os.replace."""
+    job["updated"] = time.time()
+    jd = jobs_dir()
+    os.makedirs(jd, exist_ok=True)
+    path = durable_job_path(job["id"])
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(job, f, indent=2)
+    os.replace(tmp, path)
+
+
+def load_durable_job(job_id):
+    try:
+        path = durable_job_path(job_id)
+    except ApiError:
+        return None
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            job = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(job, dict) or job.get("id") != job_id:
+        return None
+    return job
+
+
+def list_durable_jobs():
+    jd = jobs_dir()
+    if not os.path.isdir(jd):
+        return []
+    jobs = []
+    for name in sorted(os.listdir(jd)):
+        if not name.endswith(".json"):
+            continue
+        job = load_durable_job(name[:-5])
+        if job is not None:
+            job["interrupted"] = is_interrupted_job(job)
+            jobs.append(job)
+    jobs.sort(key=lambda j: j.get("created", 0), reverse=True)
+    return jobs
+
+
+def is_interrupted_job(job, started_at=None):
+    """A job is interrupted when it never reached 'completed' and its last
+    update predates the server start (or the explicitly supplied start)."""
+    if not isinstance(job, dict):
+        return False
+    if job.get("status") == "completed":
+        return False
+    started = started_at if started_at is not None else SERVER_STARTED_AT
+    if started is None:
+        return False
+    return float(job.get("updated") or 0) < float(started)
+
+
+def find_interrupted_jobs(started_at=None):
+    if started_at is None:
+        started_at = SERVER_STARTED_AT
+    return [j for j in list_durable_jobs() if is_interrupted_job(j, started_at)]
+
+
+def update_durable_job_file(job_id, file_key, status, error="", result=""):
+    """Mark one queued file done/failed and atomically persist the record."""
+    with DURABLE_JOBS_LOCK:
+        job = load_durable_job(job_id)
+        if job is None:
+            return False
+        key = str(file_key or "").strip()
+        files = job.setdefault("files", [])
+        entry = None
+        for f in files:
+            if str(f.get("file") or "").strip() == key:
+                entry = f
+                break
+        if entry is None:
+            entry = {"file": key, "status": "pending", "error": "", "result": ""}
+            files.append(entry)
+        entry["status"] = status
+        entry["error"] = str(error or "")
+        entry["result"] = str(result or "")
+        job["done"] = sum(1 for f in files if f.get("status") == "done")
+        job["fail"] = sum(1 for f in files if f.get("status") == "failed")
+        job["total"] = len(files)
+        # A batch that has fully settled (every file done or failed) is
+        # complete, even if the client crashed before calling anything else.
+        if job["total"] > 0 and job["done"] + job["fail"] >= job["total"]:
+            job["status"] = "completed"
+            job["finished"] = time.time()
+        save_durable_job(job)
+    return True
+
+
+def finish_durable_job(job_id, status="completed"):
+    with DURABLE_JOBS_LOCK:
+        job = load_durable_job(job_id)
+        if job is None:
+            return False
+        job["status"] = status
+        job["finished"] = time.time()
+        save_durable_job(job)
+    return True
+
+
 # -- Hero assets ------------------------------------------------------------
 # hero_assets.json: a list of {id, name, type, category, description,
 # breakdown, colors, notes, ref_image, archived, updated}. Heroes are
@@ -737,8 +895,13 @@ def shot_to_shotlist_row(shot, order):
 JOBS = {}
 
 
-def new_job(kind, total):
-    job_id = "%s_%d" % (kind, int(time.time() * 1000))
+def new_job(kind, total, files=None, meta=None):
+    """Create an in-memory job for /api/job_status and, when ``files`` is
+    supplied, a durable JSON record under the project's jobs/ directory."""
+    job_id = new_job_id(kind)
+    if files is not None:
+        with DURABLE_JOBS_LOCK:
+            save_durable_job(_job_record(job_id, kind, files, meta))
     with JOBS_LOCK:
         JOBS[job_id] = {"id": job_id, "kind": kind, "total": total,
                         "done": 0, "errors": [], "files": [],
@@ -750,22 +913,30 @@ def new_job(kind, total):
     return job_id
 
 
-def job_step(job_id, file=None, error=None):
+def job_step(job_id, file=None, error=None, file_key=None, status=None):
+    """Advance both the in-memory registry and (when present) the durable
+    job record. ``file_key`` is the queued file name in the durable record;
+    ``status`` is 'done' or 'failed'."""
     with JOBS_LOCK:
         job = JOBS.get(job_id)
-        if not job:
-            return
-        job["done"] += 1
-        if file:
-            job["files"].append(file)
-        if error:
-            job["errors"].append(error)
+        if job:
+            job["done"] += 1
+            if file:
+                job["files"].append(file)
+            if error:
+                job["errors"].append(error)
+    if file_key is not None and status in ("done", "failed"):
+        update_durable_job_file(job_id, file_key, status,
+                                error=error or "", result=file or "")
 
 
 def job_finish(job_id, status="done"):
     with JOBS_LOCK:
         if job_id in JOBS:
             JOBS[job_id]["status"] = status
+    # Durable records use the canonical terminal state 'completed'.
+    durable_status = "completed" if status in ("done", "completed") else status
+    finish_durable_job(job_id, durable_status)
 
 
 # -- Periodic backups --------------------------------------------------------
@@ -2152,6 +2323,228 @@ def _commit_edit(old_file, img_bytes, edit_prompt, quality=None,
     return output_file, new_v, history
 
 
+def generate_shot(data, batch_id=None, batch_file=None):
+    """Single-shot generation path shared by /api/generate and the batch
+    resume worker. When batch_id is supplied, the durable job record's
+    matching file entry is marked done/failed as the shot settles."""
+    if batch_id:
+        if not batch_file:
+            of = (data.get("output_file") or "").strip()
+            batch_file = of or ("row_index:%s" % data.get("row_index"))
+        batch_file = str(batch_file)
+    try:
+        with CSV_LOCK:
+            rows, fieldnames = read_csv()
+            idx, shot = resolve_shot_row(rows, data)
+            # Fresh shots arrive with no curated_description (the create
+            # flow never sets it) — seed it from the verbatim instructions
+            # plus scene autofill BEFORE the prompt builder checks it, and
+            # persist so it sticks even if the API call fails.
+            if not (shot.get("curated_description") or "").strip():
+                autofill_shot(shot)
+                verbatim = (shot.get("verbatim_instructions") or "").strip()
+                if verbatim:
+                    shot["curated_description"] = verbatim[:300]
+                    write_csv(rows, fieldnames)
+            prompt = build_generation_prompt(shot)
+            identity = (shot.get("output_file") or "").strip()
+            # Capture a content signature so a blank-output_file shot (which can
+            # only be re-resolved by volatile row_index) can be validated after
+            # the multi-minute API call — a concurrent insert/delete could shift
+            # row_index onto a different shot otherwise (TOCTOU).
+            row_sig = _shot_signature(shot)
+        key = require_openai_key()
+        quality = requested_quality(data)
+        model = requested_model(data)
+        img_bytes = openai_generate_image(prompt, key, quality, model)
+
+        with CSV_LOCK:
+            rows, fieldnames = read_csv()
+            if identity:
+                # A concurrent generate/edit may have bumped this shot
+                # while our OpenAI call was in flight; the identity we
+                # captured now lives in version_history. Follow it to the
+                # current row so both requests succeed with distinct
+                # versions instead of one 404ing/409ing on a stale key.
+                idx, shot = find_row_by_file_or_history(rows, identity)
+                if idx is None:
+                    raise ApiError("Shot not found: " + identity, 404)
+            else:
+                idx, shot = resolve_row(rows, data)
+                # row_index is an index into raw CSV order; if the CSV changed
+                # during generation it may now point at a different shot. Bail
+                # rather than overwrite the wrong row.
+                if _shot_signature(shot) != row_sig:
+                    raise ApiError("Shot changed during generation — retry", 409)
+            old_file = (shot.get("output_file") or "").strip()
+            output_file, new_v = _claim_version_file(
+                shot, old_file, rows, img_bytes)
+            if old_file:
+                push_version(shot, old_file)
+            shot["status"] = "generated"
+            shot["output_file"] = output_file
+            shot["prompt"] = prompt
+            shot["aspect_ratio"] = shot.get("aspect_ratio") or "2.39:1"
+            shot["quality"] = quality
+            shot["model"] = model
+            shot["generation_method"] = shot.get("generation_method") or "generate"
+            shot["estimated_cost"] = QUALITY_COST.get(quality, "$0.07")
+            shot["iteration_count"] = str(new_v)
+            if not shot.get("lens"):
+                shot["lens"] = "28mm"
+            if not shot.get("endpoint"):
+                shot["endpoint"] = "/v1/images/generations (JSON POST)"
+            if not shot.get("curated_description"):
+                shot["curated_description"] = (shot.get("verbatim_instructions") or "")[:300]
+            autofill_shot(shot)
+            history = clean_version_history(shot)
+            write_csv(rows, fieldnames)
+        payload = {"ok": True, "output_file": output_file,
+                   "size_kb": len(img_bytes) // 1024, "version": new_v,
+                   "history": history}
+    except Exception as e:
+        if batch_id and batch_file:
+            try:
+                update_durable_job_file(batch_id, batch_file, "failed",
+                                        error=str(e))
+            except Exception:
+                pass
+        raise
+    if batch_id and batch_file:
+        try:
+            update_durable_job_file(batch_id, batch_file, "done",
+                                    result=payload["output_file"])
+        except Exception:
+            pass
+    return payload
+
+
+def _run_generate_job(job_id):
+    """Resume worker for a generate_all batch: re-queues only files still
+    pending or failed through the normal single-shot generation path."""
+    job = load_durable_job(job_id)
+    if not job:
+        return
+    quality = job.get("quality") or active_quality()
+    model = job.get("model") or active_model()
+    for item in job.get("files", []):
+        if item.get("status") not in ("pending", "failed"):
+            continue
+        file_key = str(item.get("file") or "").strip()
+        data = {"quality": quality, "model": model}
+        if file_key.startswith("row_index:"):
+            try:
+                data["row_index"] = int(file_key.split(":", 1)[1])
+            except ValueError:
+                data["output_file"] = file_key
+        else:
+            data["output_file"] = file_key
+        try:
+            payload = generate_shot(data)
+            job_step(job_id, file=payload.get("output_file"),
+                     file_key=file_key, status="done")
+        except Exception as e:
+            job_step(job_id, error="%s: %s" % (file_key, e),
+                     file_key=file_key, status="failed")
+    job_finish(job_id, "completed")
+
+
+def _run_mass_regen_job(job_id):
+    """Resume worker for mass_regen: image-to-image edit each incomplete
+    tagged frame through _commit_edit."""
+    job = load_durable_job(job_id)
+    if not job:
+        return
+    hero = hero_by_id(load_heroes(), job.get("hero_id"))
+    if hero is None:
+        raise ApiError("Unknown hero: " + str(job.get("hero_id")), 404)
+    key = require_openai_key()
+    prompt = job.get("prompt") or hero_regen_prompt(hero)
+    fd = frames_dir()
+    for item in job.get("files", []):
+        if item.get("status") not in ("pending", "failed"):
+            continue
+        of = str(item.get("file") or "").strip()
+        try:
+            src = os.path.join(fd, of)
+            if not os.path.isfile(src):
+                src = find_in_tree(fd, os.path.basename(of))
+            if not src:
+                raise ApiError("Source frame missing: " + of)
+            with open(src, "rb") as f:
+                source_bytes = f.read()
+            img_bytes = openai_edit_image(source_bytes, prompt, key)
+            new_file, _, _ = _commit_edit(of, img_bytes, prompt)
+            job_step(job_id, file=new_file, file_key=of, status="done")
+        except Exception as e:
+            job_step(job_id, error="%s: %s" % (of, e),
+                     file_key=of, status="failed")
+    job_finish(job_id, "completed")
+
+
+def _run_ref_variations_job(job_id, existing_ok=True):
+    """Re-generate each incomplete variation file into its original
+    relative path. When ``existing_ok`` is true (resume path), a file that
+    already exists is treated as done; the original synchronous endpoint
+    passes False to preserve its 409-on-collision behaviour."""
+    job = load_durable_job(job_id)
+    if not job:
+        return
+    key = require_openai_key()
+    prompt = job.get("prompt") or ""
+    quality = job.get("quality") or active_quality()
+    for item in job.get("files", []):
+        if item.get("status") not in ("pending", "failed"):
+            continue
+        rel = str(item.get("file") or "").strip()
+        out_path = os.path.join(refs_dir(), rel)
+        try:
+            os.makedirs(os.path.dirname(out_path), exist_ok=True)
+            if os.path.exists(out_path):
+                if not existing_ok:
+                    raise ApiError("File already exists: " + os.path.basename(rel), 409)
+                job_step(job_id, file=rel, file_key=rel, status="done")
+                continue
+            img_bytes = openai_generate_image(prompt, key, quality)
+            with open(out_path, "wb") as of:
+                of.write(img_bytes)
+            job_step(job_id, file=rel, file_key=rel, status="done")
+        except Exception as e:
+            job_step(job_id, error="%s: %s" % (rel, e),
+                     file_key=rel, status="failed")
+    job_finish(job_id, "completed")
+
+
+def run_durable_job(job_id):
+    """Synchronously work the incomplete files of a durable job. Callers
+    that need it async (HTTP handlers) use start_job_worker."""
+    job = load_durable_job(job_id)
+    if not job:
+        return
+    kind = job.get("kind")
+    if kind == "generate_all":
+        _run_generate_job(job_id)
+    elif kind == "mass_regen":
+        _run_mass_regen_job(job_id)
+    elif kind == "ref_variations":
+        _run_ref_variations_job(job_id, existing_ok=False)
+    else:
+        finish_durable_job(job_id, "completed")
+
+
+def start_job_worker(job_id, req_ctx):
+    """Run a durable job in a daemon thread that inherits the request's
+    project snapshot."""
+    def worker():
+        set_ctx(req_ctx)
+        try:
+            run_durable_job(job_id)
+        except Exception as e:
+            print("Warning: durable job %s failed: %s" % (job_id, e))
+            finish_durable_job(job_id, "failed")
+    threading.Thread(target=worker, daemon=True).start()
+
+
 # -- Request throttling ------------------------------------------------------
 # Generate/edit calls hold a worker thread for up to 3 minutes each; a
 # per-IP semaphore caps how many can be in flight at once (503 beyond that).
@@ -2379,15 +2772,24 @@ class Handler(BaseHTTPRequestHandler):
             cats = sorted(set(known_categories()) | set(refs_by_category()))
             self._json({"categories": cats, "roots": REF_ROOT_CATEGORIES})
 
+        elif path == "/api/jobs":
+            self.api_jobs()
+
         elif path == "/api/job_status":
             q = urllib.parse.parse_qs(parsed.query)
             jid = (q.get("id") or [""])[0]
-            with JOBS_LOCK:
-                job = dict(JOBS.get(jid) or {})
+            # Durable records carry the authoritative per-file statuses;
+            # fall back to the in-memory registry for legacy/non-durable jobs.
+            job = load_durable_job(jid)
             if job:
                 self._json(job)
             else:
-                self._error("Unknown job: " + jid, 404)
+                with JOBS_LOCK:
+                    job = dict(JOBS.get(jid) or {})
+                if job:
+                    self._json(job)
+                else:
+                    self._error("Unknown job: " + jid, 404)
 
         elif path == "/api/export":
             self._export(parsed)
@@ -2740,75 +3142,10 @@ class Handler(BaseHTTPRequestHandler):
     # the row is re-resolved afterwards in case the CSV changed meanwhile.
 
     def api_generate(self, data):
-        with CSV_LOCK:
-            rows, fieldnames = read_csv()
-            idx, shot = resolve_shot_row(rows, data)
-            # Fresh shots arrive with no curated_description (the create
-            # flow never sets it) — seed it from the verbatim instructions
-            # plus scene autofill BEFORE the prompt builder checks it, and
-            # persist so it sticks even if the API call fails.
-            if not (shot.get("curated_description") or "").strip():
-                autofill_shot(shot)
-                verbatim = (shot.get("verbatim_instructions") or "").strip()
-                if verbatim:
-                    shot["curated_description"] = verbatim[:300]
-                    write_csv(rows, fieldnames)
-            prompt = build_generation_prompt(shot)
-            identity = (shot.get("output_file") or "").strip()
-            # Capture a content signature so a blank-output_file shot (which can
-            # only be re-resolved by volatile row_index) can be validated after
-            # the multi-minute API call — a concurrent insert/delete could shift
-            # row_index onto a different shot otherwise (TOCTOU).
-            row_sig = _shot_signature(shot)
-        key = require_openai_key()
-        quality = requested_quality(data)
-        model = requested_model(data)
-        img_bytes = openai_generate_image(prompt, key, quality, model)
-
-        with CSV_LOCK:
-            rows, fieldnames = read_csv()
-            if identity:
-                # A concurrent generate/edit may have bumped this shot
-                # while our OpenAI call was in flight; the identity we
-                # captured now lives in version_history. Follow it to the
-                # current row so both requests succeed with distinct
-                # versions instead of one 404ing/409ing on a stale key.
-                idx, shot = find_row_by_file_or_history(rows, identity)
-                if idx is None:
-                    raise ApiError("Shot not found: " + identity, 404)
-            else:
-                idx, shot = resolve_row(rows, data)
-                # row_index is an index into raw CSV order; if the CSV changed
-                # during generation it may now point at a different shot. Bail
-                # rather than overwrite the wrong row.
-                if _shot_signature(shot) != row_sig:
-                    raise ApiError("Shot changed during generation — retry", 409)
-            old_file = (shot.get("output_file") or "").strip()
-            output_file, new_v = _claim_version_file(
-                shot, old_file, rows, img_bytes)
-            if old_file:
-                push_version(shot, old_file)
-            shot["status"] = "generated"
-            shot["output_file"] = output_file
-            shot["prompt"] = prompt
-            shot["aspect_ratio"] = shot.get("aspect_ratio") or "2.39:1"
-            shot["quality"] = quality
-            shot["model"] = model
-            shot["generation_method"] = shot.get("generation_method") or "generate"
-            shot["estimated_cost"] = QUALITY_COST.get(quality, "$0.07")
-            shot["iteration_count"] = str(new_v)
-            if not shot.get("lens"):
-                shot["lens"] = "28mm"
-            if not shot.get("endpoint"):
-                shot["endpoint"] = "/v1/images/generations (JSON POST)"
-            if not shot.get("curated_description"):
-                shot["curated_description"] = (shot.get("verbatim_instructions") or "")[:300]
-            autofill_shot(shot)
-            history = clean_version_history(shot)
-            write_csv(rows, fieldnames)
-        self._json({"ok": True, "output_file": output_file,
-                    "size_kb": len(img_bytes) // 1024, "version": new_v,
-                    "history": history})
+        payload = generate_shot(
+            data, batch_id=data.get("batch_id") or None,
+            batch_file=data.get("batch_file") or None)
+        self._json(payload)
 
     def api_edit(self, data):
         # CONTRACT: body = {edit_instructions, edit_suffix?, hero_tags?,
@@ -3161,31 +3498,14 @@ class Handler(BaseHTTPRequestHandler):
         if not targets:
             raise ApiError("No shots with rendered frames are tagged with "
                            + (hero.get("name") or hero_id), 404)
-        key = require_openai_key()
+        require_openai_key()
         prompt = hero_regen_prompt(hero)
-        job_id = new_job("mass_regen", len(targets))
+        job_id = new_job(
+            "mass_regen", len(targets), files=targets,
+            meta={"hero_id": hero_id, "prompt": prompt,
+                  "title": "Mass regen: %s" % hero.get("name", hero_id)})
         req_ctx = ctx()  # worker keeps writing into THIS project's dirs
-
-        def worker():
-            set_ctx(req_ctx)
-            fd = frames_dir()
-            for of in targets:
-                try:
-                    src = os.path.join(fd, of)
-                    if not os.path.isfile(src):
-                        src = find_in_tree(fd, os.path.basename(of))
-                    if not src:
-                        raise ApiError("Source frame missing: " + of)
-                    with open(src, "rb") as f:
-                        source_bytes = f.read()
-                    img_bytes = openai_edit_image(source_bytes, prompt, key)
-                    new_file, _, _ = _commit_edit(of, img_bytes, prompt)
-                    job_step(job_id, file=new_file)
-                except Exception as e:
-                    job_step(job_id, error="%s: %s" % (of, e))
-            job_finish(job_id)
-
-        threading.Thread(target=worker, daemon=True).start()
+        start_job_worker(job_id, req_ctx)
         self._json({"ok": True, "job_id": job_id, "count": len(targets),
                     "hero": hero.get("name", hero_id)})
 
@@ -3268,25 +3588,113 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("Missing file parameter")
         if not prompt:
             raise ApiError("No prompt — enter one manually")
-        key = require_openai_key()
+        require_openai_key()
         q = quality if quality in QUALITY_LEVELS else active_quality()
         cat = os.path.dirname(ref_file) or "misc"
         base_name = os.path.splitext(os.path.basename(ref_file))[0]
         out_dir = os.path.join(refs_dir(), cat)
         os.makedirs(out_dir, exist_ok=True)
-        saved = []
         ts = str(int(time.time()))
+        planned = []
         for i in range(count):
-            img_bytes = openai_generate_image(prompt, key, q)
             out_name = f"{base_name}_var_{ts}_{i+1}.png"
-            out_path = os.path.join(out_dir, out_name)
-            if os.path.exists(out_path):
-                raise ApiError("File already exists: " + out_name, 409)
-            with open(out_path, "wb") as of:
-                of.write(img_bytes)
             rel = (cat + "/" + out_name) if cat not in ("", ".") else out_name
-            saved.append(rel)
-        self._json({"ok": True, "files": saved, "category": cat, "count": len(saved)})
+            planned.append(rel)
+        # Persist the queue before the first OpenAI call; if the server dies
+        # mid-loop, /api/jobs/resume can re-run only the unfinished files.
+        job_id = new_job(
+            "ref_variations", count, files=planned,
+            meta={"prompt": prompt, "quality": q,
+                  "title": "Variations: " + ref_file})
+        _run_ref_variations_job(job_id)
+        job = load_durable_job(job_id)
+        saved = [f["file"] for f in (job or {}).get("files", [])
+                 if f.get("status") == "done"]
+        failed = [f for f in (job or {}).get("files", [])
+                  if f.get("status") == "failed"]
+        if failed and not saved:
+            raise ApiError(failed[0].get("error") or "Variations failed")
+        self._json({"ok": True, "files": saved, "category": cat,
+                    "count": len(saved), "failed": len(failed),
+                    "job_id": job_id})
+
+    # === DURABLE BATCH JOB ENDPOINTS ===
+    def api_jobs(self):
+        self._json({"jobs": list_durable_jobs()})
+
+    def api_jobs_start(self, data):
+        """Create a durable job for a client-driven generate-all batch.
+        The frontend still issues the parallel /api/generate calls; each
+        call carries batch_id + batch_file so the server can mark that file
+        done/failed in this record as it settles."""
+        kind = (data.get("kind") or "").strip() or "generate_all"
+        if kind != "generate_all":
+            raise ApiError("Unsupported batch kind: " + kind)
+        raw_files = data.get("files") or []
+        if isinstance(raw_files, str):
+            raw_files = [raw_files]
+        queued = []
+        for item in raw_files:
+            if isinstance(item, dict):
+                f = str(item.get("file") or item.get("output_file") or "").strip()
+                if not f and item.get("row_index") is not None:
+                    f = "row_index:%s" % item["row_index"]
+                queued.append(f)
+            else:
+                queued.append(str(item or "").strip())
+        queued = [f for f in queued if f]
+        if not queued:
+            raise ApiError("No files queued for batch")
+        meta = {
+            "title": (data.get("title") or "").strip() or
+                     ("Generating %d storyboards" % len(queued)),
+            "quality": requested_quality(data),
+            "model": requested_model(data),
+        }
+        job_id = new_job("generate_all", len(queued), files=queued, meta=meta)
+        self._json({"ok": True, "job_id": job_id, "count": len(queued)})
+
+    def api_jobs_resume(self, data):
+        """Re-queue the pending/failed files of a durable batch through the
+        normal generation/edit path, in a background worker."""
+        job_id = (data.get("job_id") or "").strip()
+        if not job_id:
+            raise ApiError("Missing job_id")
+        with DURABLE_JOBS_LOCK:
+            job = load_durable_job(job_id)
+            if job is None:
+                raise ApiError("Unknown job: " + job_id, 404)
+            queued = 0
+            for f in job.get("files", []):
+                if f.get("status") in ("pending", "failed"):
+                    f["status"] = "pending"
+                    f["error"] = ""
+                    f["result"] = ""
+                    queued += 1
+            if not queued:
+                raise ApiError("No pending or failed files to resume", 400)
+            job["status"] = "running"
+            job["finished"] = None
+            job["done"] = sum(1 for f in job.get("files", [])
+                              if f.get("status") == "done")
+            job["fail"] = sum(1 for f in job.get("files", [])
+                              if f.get("status") == "failed")
+            save_durable_job(job)
+            total = job["total"]
+            kind = job["kind"]
+        # Reset the in-memory mirror (if any) so /api/job_status polls fresh.
+        with JOBS_LOCK:
+            if job_id in JOBS:
+                JOBS[job_id].update(status="running", done=0, errors=[],
+                                    files=[], started=time.time(),
+                                    total=total, kind=kind)
+            else:
+                JOBS[job_id] = {"id": job_id, "kind": kind, "total": total,
+                                "done": 0, "errors": [], "files": [],
+                                "status": "running", "started": time.time()}
+        req_ctx = ctx()  # worker keeps writing into THIS project's dirs
+        start_job_worker(job_id, req_ctx)
+        self._json({"ok": True, "job_id": job_id, "count": queued})
 
     # === SHOTLIST ENDPOINTS (24-column VFX breakdown) ===
     def api_shotlist_create(self, data):
@@ -3622,6 +4030,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 Handler.POST_ROUTES = {
+    "/api/jobs/start": Handler.api_jobs_start,
+    "/api/jobs/resume": Handler.api_jobs_resume,
     "/api/reorder": Handler.api_reorder,
     "/api/reorder_all": Handler.api_reorder_all,
     "/api/create": Handler.api_create,
@@ -3672,6 +4082,13 @@ def main():
     except ApiError as e:
         print("Warning: %s — using legacy default paths" % e)
     start_backup_thread()
+    global SERVER_STARTED_AT
+    SERVER_STARTED_AT = time.time()
+    interrupted = find_interrupted_jobs()
+    if interrupted:
+        print("   Interrupted batches detected (use the progress dock to resume):")
+        for j in interrupted:
+            print("     - %s  (%s)" % (j.get("id"), j.get("kind")))
     print("Shot Dash v2")
     print("   Project:  %s" % PROJECT.get("name", "?"))
     print("   CSV:      %s%s" % (CSV_PATH, "" if os.path.exists(CSV_PATH) else "  (missing — starting empty)"))

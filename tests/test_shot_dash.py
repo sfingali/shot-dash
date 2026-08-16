@@ -706,3 +706,179 @@ def test_different_shots_generate_concurrently(
     assert sorted(r[1] for r in results) == [
         "shot_sc_01_v2.png", "shot_sc_02_v2.png"
     ]
+
+
+@pytest.fixture
+def isolated_jobs_dir(tmp_path, monkeypatch):
+    """Point shot_dash's durable-job directory at a temp dir."""
+    jobs_dir = tmp_path / "jobs"
+    jobs_dir.mkdir()
+
+    def _jobs_dir():
+        return str(jobs_dir)
+
+    monkeypatch.setattr(shot_dash, "jobs_dir", _jobs_dir)
+    return jobs_dir
+
+
+def test_durable_job_record_round_trip(isolated_jobs_dir):
+    # A durable job record persists the queued output files, their per-file
+    # statuses, and the running totals. Updating one file at a time survives
+    # a reload and auto-completes once every file has settled.
+    job = shot_dash._job_record(
+        "generate_all_test_1", "generate_all", ["a.png", "b.png"],
+        meta={"title": "Generate two"},
+    )
+    shot_dash.save_durable_job(job)
+
+    loaded = shot_dash.load_durable_job("generate_all_test_1")
+    assert loaded["id"] == "generate_all_test_1"
+    assert loaded["kind"] == "generate_all"
+    assert loaded["title"] == "Generate two"
+    assert [f["file"] for f in loaded["files"]] == ["a.png", "b.png"]
+    assert all(f["status"] == "pending" for f in loaded["files"])
+    assert loaded["total"] == 2
+    assert loaded["done"] == 0
+    assert loaded["fail"] == 0
+
+    shot_dash.update_durable_job_file(
+        "generate_all_test_1", "a.png", "done", result="a_v2.png")
+    shot_dash.update_durable_job_file(
+        "generate_all_test_1", "b.png", "failed", error="boom")
+
+    loaded = shot_dash.load_durable_job("generate_all_test_1")
+    assert loaded["done"] == 1
+    assert loaded["fail"] == 1
+    assert loaded["status"] == "completed"
+    by_file = {f["file"]: f for f in loaded["files"]}
+    assert by_file["a.png"]["result"] == "a_v2.png"
+    assert by_file["b.png"]["error"] == "boom"
+
+
+def test_durable_job_atomic_write_no_partial_file_on_crash(
+    isolated_jobs_dir, monkeypatch
+):
+    # save_durable_job writes a .tmp then os.replace. If the process crashes
+    # (simulated here by making os.replace fail), the final .json path must
+    # not exist or must keep its previous complete contents.
+    job = shot_dash._job_record("job_crash", "mass_regen", ["a.png"])
+    real_replace = shot_dash.os.replace
+
+    def crash_before_rename(src, dst):
+        raise OSError("crash before rename")
+
+    monkeypatch.setattr(shot_dash.os, "replace", crash_before_rename)
+    with pytest.raises(OSError):
+        shot_dash.save_durable_job(job)
+    monkeypatch.setattr(shot_dash.os, "replace", real_replace)
+
+    assert not (isolated_jobs_dir / "job_crash.json").exists()
+
+    # A failed update must not corrupt an existing record either.
+    shot_dash.save_durable_job(job)
+    shot_dash.update_durable_job_file(
+        "job_crash", "a.png", "done", result="a_v2.png")
+    assert shot_dash.load_durable_job("job_crash")["status"] == "completed"
+
+    monkeypatch.setattr(shot_dash.os, "replace", crash_before_rename)
+    stale_write = dict(shot_dash.load_durable_job("job_crash"))
+    stale_write["status"] = "running"
+    with pytest.raises(OSError):
+        shot_dash.save_durable_job(stale_write)
+    monkeypatch.setattr(shot_dash.os, "replace", real_replace)
+
+    assert shot_dash.load_durable_job("job_crash")["status"] == "completed"
+
+
+def test_interrupted_job_detected_after_fake_restart(isolated_jobs_dir):
+    job = shot_dash._job_record("job_stale", "mass_regen", ["a.png"])
+    shot_dash.save_durable_job(job)
+
+    # Without a server-start reference, nothing is reported as interrupted.
+    assert shot_dash.is_interrupted_job(job) is False
+
+    # The server "restarts" 10 seconds after the job was last updated: the
+    # running job is stale and must be flagged.
+    restart_at = time.time() + 10
+    assert shot_dash.is_interrupted_job(
+        shot_dash.load_durable_job("job_stale"), started_at=restart_at) is True
+    stale_ids = [j["id"] for j in shot_dash.find_interrupted_jobs(restart_at)]
+    assert stale_ids == ["job_stale"]
+
+    # A completed job is never considered interrupted, regardless of age.
+    shot_dash.finish_durable_job("job_stale")
+    assert shot_dash.is_interrupted_job(
+        shot_dash.load_durable_job("job_stale"), started_at=restart_at) is False
+    assert shot_dash.find_interrupted_jobs(restart_at) == []
+
+
+def test_resume_requeues_only_pending_and_failed_files(
+    isolated_jobs_dir, monkeypatch
+):
+    job = shot_dash._job_record(
+        "job_resume", "generate_all", ["a.png", "b.png", "c.png", "d.png"],
+        meta={"quality": "medium", "model": "gpt-image-2"},
+    )
+    shot_dash.save_durable_job(job)
+    shot_dash.update_durable_job_file(
+        "job_resume", "a.png", "done", result="a_v2.png")
+    shot_dash.update_durable_job_file(
+        "job_resume", "b.png", "failed", error="boom")
+
+    calls = []
+
+    def fake_generate_shot(data):
+        key = data.get("output_file")
+        calls.append(key)
+        return {
+            "ok": True,
+            "output_file": key.replace(".png", "_v2.png"),
+            "size_kb": 1,
+            "version": 2,
+            "history": [],
+        }
+
+    monkeypatch.setattr(shot_dash, "generate_shot", fake_generate_shot)
+
+    shot_dash.run_durable_job("job_resume")
+
+    # a.png was already done and must not be re-queued.
+    assert sorted(calls) == ["b.png", "c.png", "d.png"]
+    loaded = shot_dash.load_durable_job("job_resume")
+    assert loaded["status"] == "completed"
+    assert all(f["status"] == "done" for f in loaded["files"])
+    assert loaded["done"] == 4
+    assert loaded["fail"] == 0
+
+
+def test_resume_endpoint_resets_only_pending_and_failed(
+    isolated_jobs_dir, monkeypatch
+):
+    job = shot_dash._job_record(
+        "job_resume_endpoint", "generate_all",
+        ["a.png", "b.png", "c.png"], meta={"quality": "medium", "model": "gpt-image-2"})
+    shot_dash.save_durable_job(job)
+    shot_dash.update_durable_job_file(
+        "job_resume_endpoint", "a.png", "done", result="a_v2.png")
+    shot_dash.update_durable_job_file(
+        "job_resume_endpoint", "b.png", "failed", error="boom")
+
+    started = {}
+
+    def fake_start_worker(job_id, req_ctx):
+        started["job_id"] = job_id
+
+    monkeypatch.setattr(shot_dash, "start_job_worker", fake_start_worker)
+
+    stub = _JsonStub()
+    shot_dash.Handler.api_jobs_resume(
+        stub, {"job_id": "job_resume_endpoint"})
+
+    assert started["job_id"] == "job_resume_endpoint"
+    loaded = shot_dash.load_durable_job("job_resume_endpoint")
+    assert loaded["status"] == "running"
+    by_file = {f["file"]: f for f in loaded["files"]}
+    assert by_file["a.png"]["status"] == "done"
+    assert by_file["b.png"]["status"] == "pending"
+    assert by_file["b.png"]["error"] == ""
+    assert by_file["c.png"]["status"] == "pending"
