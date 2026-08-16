@@ -60,6 +60,10 @@ def test_csv_auto_migration_adds_missing_columns(tmp_path, monkeypatch):
     missing = _missing_columns(legacy_columns)
     assert fieldnames == legacy_columns + missing
     assert len(fieldnames) == len(shot_dash.CSV_COLUMNS)
+    # The model column was added after the original CSV schema; auto-migration
+    # must append it in memory and pad every legacy row with "" for it.
+    assert "model" in shot_dash.CSV_COLUMNS
+    assert "model" in fieldnames
     assert rows == [{
         "scene_number": "1",
         "shot_number": "1",
@@ -79,6 +83,7 @@ def test_csv_auto_migration_adds_missing_columns(tmp_path, monkeypatch):
         persisted = next(reader)
     assert persisted["output_file"] == "shot_010_001.png"
     assert persisted["verbatim_instructions"] == ""
+    assert persisted["model"] == ""
 
     # And an empty legacy CSV migrates to the full fieldname list as well.
     empty_csv = tmp_path / "empty.csv"
@@ -90,6 +95,18 @@ def test_csv_auto_migration_adds_missing_columns(tmp_path, monkeypatch):
     assert fieldnames == ["scene_number", "status"] + _missing_columns(
         ["scene_number", "status"]
     )
+
+
+def test_requested_model_defaults_and_validates():
+    # /api/generate and /api/edit read 'model' from the payload. Missing or
+    # blank defaults to gpt-image-2; a known alternative passes through; an
+    # unknown model is rejected with the same ApiError style as quality.
+    assert shot_dash.requested_model({}) == "gpt-image-2"
+    assert shot_dash.requested_model({"model": ""}) == "gpt-image-2"
+    assert shot_dash.requested_model({"model": "gpt-image-2"}) == "gpt-image-2"
+    assert shot_dash.requested_model({"model": "gpt-image-1"}) == "gpt-image-1"
+    with pytest.raises(shot_dash.ApiError):
+        shot_dash.requested_model({"model": "dall-e-3"})
 
 
 def test_next_version_name_bumps_and_avoids_collisions(

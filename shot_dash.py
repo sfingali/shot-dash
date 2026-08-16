@@ -122,15 +122,21 @@ REF_BIN = "_archive/_bin"
 QUALITY_LEVELS = ("low", "medium", "high")
 QUALITY_COST = {"low": "$0.02", "medium": "$0.07", "high": "$0.19"}
 
-# Image model registry. Only GPT Image 2 for now; to add a model, add an
-# entry here (and per-model request shaping in openai_generate_image /
-# openai_edit_image if its API differs) and it appears in the UI selector.
+# Image model registry. To add a model, add an entry here (and per-model
+# request shaping in openai_generate_image / openai_edit_image if its API
+# differs) and it appears in the UI selectors.
 IMAGE_MODELS = {
     "gpt-image-2": {
         "label": "GPT Image 2",
         "generate_url": "https://api.openai.com/v1/images/generations",
         "edit_url": "https://api.openai.com/v1/images/edits",
         "size": "2560x1072",
+    },
+    "gpt-image-1": {
+        "label": "GPT Image 1",
+        "generate_url": "https://api.openai.com/v1/images/generations",
+        "edit_url": "https://api.openai.com/v1/images/edits",
+        "size": "1536x1024",
     },
 }
 DEFAULT_MODEL = "gpt-image-2"
@@ -436,6 +442,17 @@ def requested_quality(data):
     if q not in QUALITY_LEVELS:
         raise ApiError("Quality must be one of: " + ", ".join(QUALITY_LEVELS))
     return q
+
+
+def requested_model(data):
+    """Per-request model override for generation/edit calls. The request's
+    'model' wins when valid; empty/missing defaults to gpt-image-2."""
+    m = str(data.get("model") or "").strip()
+    if not m:
+        return DEFAULT_MODEL
+    if m not in IMAGE_MODELS:
+        raise ApiError("Model must be one of: " + ", ".join(IMAGE_MODELS))
+    return m
 
 
 def active_model():
@@ -749,7 +766,7 @@ def start_backup_thread():
 # -- CSV layer -------------------------------------------------------------
 CSV_COLUMNS = [
     "scene_number", "shot_number", "generation_number", "verbatim_instructions",
-    "lens", "aspect_ratio", "quality", "curated_description",
+    "lens", "aspect_ratio", "quality", "model", "curated_description",
     "fountain_description", "fountain_text", "iteration_history",
     "characters", "location", "generation_method", "iteration_count",
     "source_frame", "estimated_cost", "prompt", "output_file", "status",
@@ -1881,12 +1898,14 @@ def hero_regen_prompt(hero):
     return ". ".join(bits) + EDIT_SUFFIX
 
 
-def _commit_edit(old_file, img_bytes, edit_prompt, quality=None):
+def _commit_edit(old_file, img_bytes, edit_prompt, quality=None,
+                  model=None):
     """Write an edited frame to disk and version-bump its CSV row. Shared
     by /api/edit and the mass-regeneration worker.
     REQUIRES: caller must NOT hold CSV_LOCK (this function acquires it).
     SIDE EFFECTS: writes the new frame file AND rewrites the shots CSV."""
     quality = quality if quality in QUALITY_LEVELS else active_quality()
+    model = model if model in IMAGE_MODELS else active_model()
     with CSV_LOCK:
         rows, fieldnames = read_csv()
         idx, shot = find_row_by_file(rows, old_file)
@@ -1912,6 +1931,7 @@ def _commit_edit(old_file, img_bytes, edit_prompt, quality=None):
         shot["endpoint"] = "/v1/images/edits (multipart/form-data POST)"
         shot["estimated_cost"] = QUALITY_COST.get(quality, "$0.07")
         shot["quality"] = quality
+        shot["model"] = model
         shot["prompt"] = edit_prompt
         shot["source_frame"] = old_file
         shot["iteration_count"] = str(new_v)
@@ -2392,6 +2412,8 @@ class Handler(BaseHTTPRequestHandler):
             new_row = {f: str(data.get(f, "") or "") for f in fieldnames}
             if not new_row.get("status"):
                 new_row["status"] = "pending"
+            if not new_row.get("model"):
+                new_row["model"] = DEFAULT_MODEL
             sc = new_row.get("scene_number", "")
             existing = [safe_int(r.get("shot_number")) for r in rows
                         if r.get("scene_number") == sc]
@@ -2529,7 +2551,7 @@ class Handler(BaseHTTPRequestHandler):
             row_sig = _shot_signature(shot)
         key = require_openai_key()
         quality = requested_quality(data)
-        model = active_model()
+        model = requested_model(data)
         img_bytes = openai_generate_image(prompt, key, quality, model)
 
         with CSV_LOCK:
@@ -2563,6 +2585,7 @@ class Handler(BaseHTTPRequestHandler):
             shot["prompt"] = prompt
             shot["aspect_ratio"] = shot.get("aspect_ratio") or "2.39:1"
             shot["quality"] = quality
+            shot["model"] = model
             shot["generation_method"] = shot.get("generation_method") or "generate"
             shot["estimated_cost"] = QUALITY_COST.get(quality, "$0.07")
             shot["iteration_count"] = str(new_v)
@@ -2624,9 +2647,12 @@ class Handler(BaseHTTPRequestHandler):
             edit_prompt += EDIT_SUFFIX
         key = require_openai_key()
         quality = requested_quality(data)
-        img_bytes = openai_edit_image(source_data, edit_prompt, key, quality)
+        model = requested_model(data)
+        img_bytes = openai_edit_image(source_data, edit_prompt, key, quality,
+                                      model)
         output_file, new_v, history = _commit_edit(old_file, img_bytes,
-                                                   edit_prompt, quality)
+                                                   edit_prompt, quality,
+                                                   model)
         self._json({"ok": True, "output_file": output_file,
                     "size_kb": len(img_bytes) // 1024, "version": new_v,
                     "history": history})

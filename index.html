@@ -470,6 +470,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
           <button id="genBtn" class="btn btn-accent" data-act="gen" title="Generate (g)">&#9889; Generate</button>
           <button id="regenBtn" class="btn btn-accent" data-act="gen" title="Regenerate (g)">&#128260; Regenerate</button>
           <select id="genQualitySel" class="select" title="Quality for this generation only" aria-label="Quality for this generation"></select>
+          <select id="genModelSel" class="select" title="Image model for this generation only" aria-label="Image model for this generation"></select>
           <span class="count" id="genCost" title="Estimated cost per generation"></span>
           <button id="editBtn" class="btn" data-act="editImg" title="Edit image (e)">&#9998; Edit image</button>
           <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
@@ -646,6 +647,10 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 <div class="field"><label for="editQuality">Quality</label>
   <select id="editQuality"></select>
   <div class="hint" id="editCost"></div>
+</div>
+<div class="field"><label for="editModel">Model</label>
+  <select id="editModel"></select>
+  <div class="hint">Image model for this edit. Defaults to GPT Image 2.</div>
 </div>
 <div class="field"><label for="editCount">Generations</label>
   <input id="editCount" value="1" type="number" min="1" max="9">
@@ -946,6 +951,7 @@ const S = {
   settings: {},         // active project settings (quality, model, prefix)
   qualities: [],        // valid quality levels from the server
   costs: {},            // quality -> per-image cost string ('$0.07')
+  models: [],           // image models from the server [{id, label}]
   canonScenes: [],      // [{id, label}] parsed from the fountain canon
   selectedKey: null,    // output_file, or 'row:N' for shots without one
   selectedKeys: new Set(), // multi-select set for batch actions
@@ -966,6 +972,7 @@ const S = {
   sceneThumbs: {},      // scene_number -> first frame thumb url (O(1) shotlist lookup)
 };
 const $ = id => document.getElementById(id);
+const DEFAULT_IMAGE_MODEL = 'gpt-image-2';
 const SHOT_COLS = ['shot_number','scene_number','status','characters','hero_tags','location','lens','generation_method','iteration_count','estimated_cost','verbatim_instructions','output_file'];
 const COL_LABELS = {shot_number:'#',scene_number:'Sc',status:'Status',characters:'Characters',hero_tags:'Heroes',location:'Location',lens:'Lens',generation_method:'Method',iteration_count:'v',estimated_cost:'$',verbatim_instructions:'Instructions',output_file:'File'};
 const NUMERIC_COLS = new Set(['shot_number','scene_number','iteration_count','generation_number']);
@@ -1420,17 +1427,19 @@ async function fetchProjects(){
   document.title = 'Shot Dash — ' + (d.active || '');
   S.qualities = d.qualities || ['low','medium','high'];
   S.costs = d.costs || {};
+  S.models = d.models || [];
   const qs = $('qualitySel'); qs.innerHTML = '';
   S.qualities.forEach(q => {
     const o = document.createElement('option'); o.value = q; o.textContent = 'Quality: ' + q; qs.appendChild(o);
   });
   qs.value = S.settings.quality || 'medium';
   const ms = $('modelSel'); ms.innerHTML = '';
-  (d.models || []).forEach(m => {
+  S.models.forEach(m => {
     const o = document.createElement('option'); o.value = m.id; o.textContent = m.label; ms.appendChild(o);
   });
   if (S.settings.model) ms.value = S.settings.model;
   fillQualitySelects();
+  fillModelSelects();
 }
 async function fetchCanon(){
   try {
@@ -1466,6 +1475,18 @@ function fillQualitySelects(){
   updateHeroGenCost();
   updateRefVarCost();
   updateDescGenAllCost();
+}
+/* Per-shot image model selectors (default GPT Image 2). */
+function fillModelSelects(){
+  const models = S.models.length ? S.models : [{id: DEFAULT_IMAGE_MODEL, label: 'GPT Image 2'}];
+  ['genModelSel','editModel'].forEach(id => {
+    const sel = $(id);
+    if (!sel) return;
+    const cur = sel.value || DEFAULT_IMAGE_MODEL;
+    sel.innerHTML = models.map(m =>
+      '<option value="' + escA(m.id) + '">' + esc(m.label) + '</option>').join('');
+    sel.value = models.some(m => m.id === cur) ? cur : DEFAULT_IMAGE_MODEL;
+  });
 }
 function updateEditCost(){
   const q = $('editQuality').value || S.settings.quality || 'medium';
@@ -2326,12 +2347,14 @@ function selectShot(key, keepScroll){
   renderVersionStrip(s);
   const meta = [esc(s.lens || '—'), esc(s.aspect_ratio || '—'), esc(s.generation_method || '—'),
                 'v' + esc(s.iteration_count || '1'), esc(s.estimated_cost || '—')].join(' · ');
+  $('genModelSel').value = s.model || DEFAULT_IMAGE_MODEL;
   $('viewerInfo').innerHTML = [
     infoRow('Scene / Shot', esc(s.scene_number || '—') + ' / ' + esc(s.shot_number || '—') + ' &nbsp; ' + statusPill(s.status)),
     infoRow('Characters', esc(s.characters || '—')),
     infoRow('Heroes', heroBadges(s.hero_tags) + ' ' + editableSpan(key, 'hero_tags', s.hero_tags, 'none — click to tag')),
     infoRow('Location', esc(s.location || '—')),
     infoRow('Camera', meta),
+    infoRow('Model', esc(s.model || DEFAULT_IMAGE_MODEL)),
     s.fountain_text ? infoRow('Fountain', '<span style="white-space:pre-wrap;font-style:italic;color:var(--text-dim)">' + esc(String(s.fountain_text)) + '</span>') : '',
     infoRow('Curated', editableSpan(key, 'curated_description', s.curated_description)),
     infoRow('Instructions', editableSpan(key, 'verbatim_instructions', s.verbatim_instructions)),
@@ -2413,6 +2436,8 @@ async function generateShot(){
   const quality = $('genQualitySel').value;   // '' = project default
   const q = quality || S.settings.quality || 'medium';
   const cost = qualityCost(q);
+  const model = $('genModelSel').value || DEFAULT_IMAGE_MODEL;
+  const modelLabel = (S.models.find(m => m.id === model) || {}).label || model;
   // Confirm before firing a billable render / showing the overlay. This is
   // the ONLY generate action without a modal, so previously the ⚡/🔄 button
   // AND a bare 'g' keypress called startJob() synchronously — a stray 'g'
@@ -2421,7 +2446,7 @@ async function generateShot(){
   // only appear AFTER the user explicitly submits, like every other flow.
   const confirmed = await confirmDlg(
     (isRegen ? 'Regenerate' : 'Generate') + ' storyboard for scene ' + sc +
-    ' at ' + q + ' quality' + (cost ? ' — est. ' + cost : '') + '?',
+    ' at ' + q + ' quality with ' + modelLabel + (cost ? ' — est. ' + cost : '') + '?',
     isRegen ? 'Regenerate' : 'Generate');
   if (!confirmed) return;
   // Selection/busy state can change while the dialog is open — re-check so we
@@ -2445,6 +2470,8 @@ function showEditPrompt(){
   $('editHeroes').value = '';
   $('editCount').value = '1';
   $('editSuffix').value = 'Keep everything else the same: composition, lighting, palette, mood.';
+  const shot = S.selectedKey && shotByKey(S.selectedKey);
+  $('editModel').value = (shot && shot.shot.model) || DEFAULT_IMAGE_MODEL;
   updateEditCost();
   // openModal adds the .open class (so Escape/backdrop dismissal and
   // anyModalOpen() work) and clears any stuck generation overlay. The old
@@ -2467,6 +2494,7 @@ async function editShot(){
   const p = key && payloadFor(key);
   if (!found || !p) return;
   const quality = $('editQuality').value;   // '' = project default
+  const model = $('editModel').value || DEFAULT_IMAGE_MODEL;
   let heroTags = $('editHeroes').value.trim();
   let editCount = Math.min(9, Math.max(1, parseInt($('editCount').value, 10) || 1));
   closeModal('editModal');
@@ -2486,7 +2514,7 @@ async function editShot(){
     // now-stale key that no longer matches any row's output_file.
     let curPayload = latestP;
     for (let g = 0; g < editCount; g++) {
-      const body = Object.assign({edit_instructions: instr, edit_suffix: $('editSuffix').value.trim()}, curPayload);
+      const body = Object.assign({edit_instructions: instr, edit_suffix: $('editSuffix').value.trim(), model}, curPayload);
       if (quality) body.quality = quality;
       if (heroTags) body.hero_tags = heroTags;
       const d = await api('api/edit', body);
@@ -2579,7 +2607,10 @@ async function batchGenerate(shots, concurrency, onProgress){
       report();
       try {
         const quality = $('genQualitySel').value;   // '' = project default
-        const d = await api('api/generate', quality ? Object.assign({quality}, p) : p);
+        const model = $('genModelSel').value || DEFAULT_IMAGE_MODEL;
+        const body = Object.assign({model}, p);
+        if (quality) body.quality = quality;
+        const d = await api('api/generate', body);
         r.status = 'done';
         r.output_file = (d && d.output_file) || '';
         if (r.output_file) files.push(r.output_file);
@@ -4052,10 +4083,12 @@ const ACTIONS = {
   genAll: async () => {
     const pending = S.shots.filter(s => s.status !== 'archived' && !s._frame_url);
     if (!pending.length) { toast('All storyboards already have images', {error: true}); return; }
-    // Use the same quality the batch will send so the estimate matches reality.
+    // Use the same quality/model the batch will send so the estimate matches reality.
     const q = $('genQualitySel').value || S.settings.quality || 'medium';
     const cost = qualityCost(q);
-    if (!await confirmDlg('Generate ' + pending.length + ' storyboard' + (pending.length === 1 ? '' : 's') + ' at ' + q + ' quality' + (cost ? ' — est. ' + cost + ' each' : '') + '?', 'Generate All')) return;
+    const model = $('genModelSel').value || DEFAULT_IMAGE_MODEL;
+    const modelLabel = (S.models.find(m => m.id === model) || {}).label || model;
+    if (!await confirmDlg('Generate ' + pending.length + ' storyboard' + (pending.length === 1 ? '' : 's') + ' at ' + q + ' quality with ' + modelLabel + (cost ? ' — est. ' + cost + ' each' : '') + '?', 'Generate All')) return;
     // Parallel batches of GEN_BATCH_CONCURRENCY (matches backend GEN_CONCURRENCY).
     const {ok, fail, files} = await runBatchGenerate(pending);
     toast('Generated: ' + ok + ' ok' + (fail ? ', ' + fail + ' failed' : ''), fail && !ok ? {error: true} : {});
