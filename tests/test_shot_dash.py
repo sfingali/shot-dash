@@ -882,3 +882,69 @@ def test_resume_endpoint_resets_only_pending_and_failed(
     assert by_file["b.png"]["status"] == "pending"
     assert by_file["b.png"]["error"] == ""
     assert by_file["c.png"]["status"] == "pending"
+
+
+def _cost_row(**kw):
+    """Build a full CSV_COLUMNS row with defaults, for cost aggregation."""
+    row = {c: "" for c in shot_dash.CSV_COLUMNS}
+    row.update(kw)
+    return row
+
+
+def test_cost_aggregation_over_fixture_rows():
+    """Aggregate estimated_cost over non-archived shots only, grouped by
+    scene, hero tag, model, and created_at date."""
+    rows = [
+        _cost_row(scene_number="1", shot_number="1",
+                  hero_tags="Ben, hero_3", model="gpt-image-2",
+                  estimated_cost="$0.07", created_at="2026-08-16T09:00:00",
+                  status="generated"),
+        _cost_row(scene_number="1", shot_number="2",
+                  hero_tags="Ben", model="gpt-image-1",
+                  estimated_cost="0.02", created_at="2026-08-16",
+                  status="edited"),
+        _cost_row(scene_number="2", shot_number="3",
+                  hero_tags="", model="gpt-image-2",
+                  estimated_cost="$0.19", created_at="2026-08-15",
+                  status="approved"),
+        _cost_row(scene_number="3", shot_number="4",
+                  hero_tags="hero_3", model="gpt-image-2",
+                  estimated_cost="$5.00", created_at="2026-08-16",
+                  status="archived"),
+    ]
+
+    agg = shot_dash.aggregate_costs(rows)
+
+    assert agg["shot_count"] == 3
+    assert agg["total_cost"] == 0.28
+
+    by_scene = {r["scene_number"]: r for r in agg["by_scene"]}
+    assert by_scene["1"]["shots"] == 2
+    assert by_scene["1"]["cost"] == 0.09
+    assert by_scene["2"]["shots"] == 1
+    assert by_scene["2"]["cost"] == 0.19
+    assert "3" not in by_scene
+
+    by_character = {r["character"]: r for r in agg["by_character"]}
+    assert by_character["Ben"]["shots"] == 2
+    assert by_character["Ben"]["cost"] == 0.09
+    assert by_character["hero_3"]["shots"] == 1
+    assert by_character["hero_3"]["cost"] == 0.07
+
+    by_model = {r["model"]: r for r in agg["by_model"]}
+    assert by_model["gpt-image-2"]["shots"] == 2
+    assert by_model["gpt-image-2"]["cost"] == 0.26
+    assert by_model["gpt-image-1"]["shots"] == 1
+    assert by_model["gpt-image-1"]["cost"] == 0.02
+
+    by_day = {r["date"]: r for r in agg["by_day"]}
+    assert by_day["2026-08-16"]["shots"] == 2
+    assert by_day["2026-08-16"]["cost"] == 0.09
+    assert by_day["2026-08-15"]["shots"] == 1
+    assert by_day["2026-08-15"]["cost"] == 0.19
+
+    # Each rollup is sorted by cost descending.
+    assert [r["cost"] for r in agg["by_scene"]] == [0.19, 0.09]
+    assert [r["cost"] for r in agg["by_character"]] == [0.09, 0.07]
+    assert [r["cost"] for r in agg["by_model"]] == [0.26, 0.02]
+    assert [r["cost"] for r in agg["by_day"]] == [0.19, 0.09]
