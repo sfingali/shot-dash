@@ -7,6 +7,8 @@ socket.
 
 import csv
 import json
+import threading
+import time
 
 import pytest
 
@@ -469,3 +471,238 @@ def test_carry_over_column_migrates_and_persists(isolated_csv, isolated_frames):
     assert rows[0]["carry_over"] == carry_over_json
     assert json.loads(rows[0]["carry_over"])["composition"] is False
     assert json.loads(rows[0]["carry_over"])["characters"] is True
+
+
+def test_concurrent_edits_same_shot_all_succeed_and_versions_unique(
+    isolated_csv, isolated_frames
+):
+    """Reproduce the check-then-act version race: N threads bump the same
+    shot at once. Before the fix, only the first commit succeeds and the
+    rest fail because they look the shot up by the stale source filename
+    after it has already advanced to _v2.
+    """
+    source = "shot_sc_01_v1.png"
+    (isolated_frames / source).write_text("source-v1", encoding="utf-8")
+    rows = [{c: "" for c in shot_dash.CSV_COLUMNS}]
+    rows[0].update(
+        scene_number="01",
+        shot_number="1",
+        output_file=source,
+        status="generated",
+    )
+    with shot_dash.CSV_LOCK:
+        shot_dash.write_csv(rows, list(shot_dash.CSV_COLUMNS))
+
+    n_threads = 8
+    barrier = threading.Barrier(n_threads)
+    results = []
+
+    def worker(i):
+        barrier.wait(timeout=10)
+        try:
+            out_file, new_v, _history = shot_dash._commit_edit(
+                source,
+                ("edited-bytes-%d" % i).encode(),
+                "make it darker",
+                "medium",
+                "gpt-image-2",
+            )
+            results.append(("ok", out_file, new_v))
+        except Exception as exc:  # noqa: BLE001 - record any failure
+            results.append(("err", type(exc).__name__, str(exc)))
+
+    threads = [
+        threading.Thread(target=worker, args=(i,)) for i in range(n_threads)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert not any(t.is_alive() for t in threads), \
+        "a concurrent edit thread is still running"
+    failures = [r for r in results if r[0] != "ok"]
+    assert not failures, "concurrent same-shot edits failed: %r" % failures
+    outputs = [r[1] for r in results]
+    assert len(outputs) == n_threads
+    assert len(set(outputs)) == n_threads, \
+        "duplicate output files were allocated: %r" % outputs
+    versions = sorted(r[2] for r in results)
+    assert versions == list(range(2, 2 + n_threads)), versions
+
+
+def test_concurrent_generates_same_shot_all_succeed_and_versions_unique(
+    isolated_csv, isolated_frames, monkeypatch
+):
+    """The same race through Handler.api_generate with a mock OpenAI call.
+
+    The fake OpenAI call holds every thread at a barrier until all of them
+    have resolved the shot and captured their identity. Then they all race
+    into the post-generation commit; every one must succeed with a distinct
+    version.
+    """
+    source = "shot_sc_01_v1.png"
+    (isolated_frames / source).write_text("source-v1", encoding="utf-8")
+    rows = [{c: "" for c in shot_dash.CSV_COLUMNS}]
+    rows[0].update(
+        scene_number="01",
+        shot_number="1",
+        output_file=source,
+        status="generated",
+        prompt="test prompt",
+    )
+    with shot_dash.CSV_LOCK:
+        shot_dash.write_csv(rows, list(shot_dash.CSV_COLUMNS))
+
+    n_threads = 8
+    barrier = threading.Barrier(n_threads)
+    counter = {"n": 0}
+
+    def fake_require_openai_key():
+        return "test-key"
+
+    def fake_openai_generate_image(prompt, key, quality, model):
+        barrier.wait(timeout=10)
+        counter["n"] += 1
+        return ("generated-bytes-%d" % counter["n"]).encode()
+
+    monkeypatch.setattr(shot_dash, "require_openai_key",
+                        fake_require_openai_key)
+    monkeypatch.setattr(shot_dash, "openai_generate_image",
+                        fake_openai_generate_image)
+    # autofill_shot consults active_project(); keep it off the WAIF canon
+    # tables during this threaded unit test.
+    monkeypatch.setattr(
+        shot_dash, "active_project",
+        lambda: {"name": "test-project", "quality": "medium",
+                 "model": "gpt-image-2", "file_prefix": "shot"},
+    )
+
+    results = []
+
+    def worker(i):
+        try:
+            stub = _JsonStub()
+            shot_dash.Handler.api_generate(
+                stub,
+                {"output_file": source, "quality": "medium",
+                 "model": "gpt-image-2"},
+            )
+            results.append(("ok", stub.payload["output_file"],
+                            stub.payload["version"]))
+        except Exception as exc:  # noqa: BLE001 - record any failure
+            results.append(("err", type(exc).__name__, str(exc)))
+
+    threads = [
+        threading.Thread(target=worker, args=(i,)) for i in range(n_threads)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert not any(t.is_alive() for t in threads), \
+        "a concurrent generate thread is still running"
+    failures = [r for r in results if r[0] != "ok"]
+    assert not failures, "concurrent same-shot generates failed: %r" % failures
+    outputs = [r[1] for r in results]
+    assert len(outputs) == n_threads
+    assert len(set(outputs)) == n_threads, \
+        "duplicate output files were allocated: %r" % outputs
+    versions = sorted(r[2] for r in results)
+    assert versions == list(range(2, 2 + n_threads)), versions
+
+    with shot_dash.CSV_LOCK:
+        rows, _ = shot_dash.read_csv()
+    history = json.loads(rows[0]["version_history"])
+    assert len(history) == n_threads
+    assert len(set(history)) == n_threads
+
+
+def test_different_shots_generate_concurrently(
+    isolated_csv, isolated_frames, monkeypatch
+):
+    """Version allocation must not serialize different shots' OpenAI calls.
+
+    The fake OpenAI call tracks how many generations are in flight and uses
+    a barrier so the test would deadlock/fail if api_generate held CSV_LOCK
+    across the whole generation path. Both shots should generate at the
+    same time and each get their own v2 file.
+    """
+    sources = ["shot_sc_01_v1.png", "shot_sc_02_v1.png"]
+    rows = []
+    for i, source in enumerate(sources, 1):
+        (isolated_frames / source).write_text("source", encoding="utf-8")
+        row = {c: "" for c in shot_dash.CSV_COLUMNS}
+        row.update(
+            scene_number="0%d" % i,
+            shot_number=str(i),
+            output_file=source,
+            status="generated",
+            prompt="test prompt",
+        )
+        rows.append(row)
+    with shot_dash.CSV_LOCK:
+        shot_dash.write_csv(rows, list(shot_dash.CSV_COLUMNS))
+
+    barrier = threading.Barrier(len(sources))
+    state_lock = threading.Lock()
+    state = {"in_flight": 0, "max_in_flight": 0}
+
+    def fake_require_openai_key():
+        return "test-key"
+
+    def fake_openai_generate_image(prompt, key, quality, model):
+        with state_lock:
+            state["in_flight"] += 1
+            state["max_in_flight"] = max(
+                state["max_in_flight"], state["in_flight"]
+            )
+        barrier.wait(timeout=10)
+        time.sleep(0.05)  # keep both calls overlapping for a moment
+        with state_lock:
+            state["in_flight"] -= 1
+        return b"generated-bytes"
+
+    monkeypatch.setattr(shot_dash, "require_openai_key",
+                        fake_require_openai_key)
+    monkeypatch.setattr(shot_dash, "openai_generate_image",
+                        fake_openai_generate_image)
+    monkeypatch.setattr(
+        shot_dash, "active_project",
+        lambda: {"name": "test-project", "quality": "medium",
+                 "model": "gpt-image-2", "file_prefix": "shot"},
+    )
+
+    results = []
+
+    def worker(i):
+        try:
+            stub = _JsonStub()
+            shot_dash.Handler.api_generate(
+                stub,
+                {"output_file": sources[i], "quality": "medium",
+                 "model": "gpt-image-2"},
+            )
+            results.append(("ok", stub.payload["output_file"]))
+        except Exception as exc:  # noqa: BLE001 - record any failure
+            results.append(("err", type(exc).__name__, str(exc)))
+
+    threads = [
+        threading.Thread(target=worker, args=(i,))
+        for i in range(len(sources))
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert not any(t.is_alive() for t in threads), \
+        "a different-shot generate thread is still running"
+    failures = [r for r in results if r[0] != "ok"]
+    assert not failures, "different-shot generates failed: %r" % failures
+    assert state["max_in_flight"] >= 2, \
+        "different shots did not overlap in the OpenAI call: %r" % state
+    assert sorted(r[1] for r in results) == [
+        "shot_sc_01_v2.png", "shot_sc_02_v2.png"
+    ]
