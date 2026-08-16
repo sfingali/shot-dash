@@ -1762,7 +1762,57 @@ def openai_describe_image(img_bytes, mime, key):
 
 
 # -- Versioning ------------------------------------------------------------
-def next_version_name(old_file, scene_number, rows=None):
+def _scene_token(scene_number):
+    """Return a compact semantic scene token (``s042``) or ``None``.
+
+    Numeric scene numbers are zero-padded to three digits so scene 1 and
+    scene 10 sort the same way textually. Non-numeric scene ids (e.g. a
+    legacy ``ref`` row) are slugged so they can still be part of a semantic
+    name instead of silently colliding with numeric scenes."""
+    sc = (scene_number or "").strip()
+    if not sc:
+        return None
+    try:
+        return "s%03d" % int(float(sc))
+    except (TypeError, ValueError):
+        pass
+    slug = _slug(sc).lower().strip("_")
+    return ("s" + slug) if slug else None
+
+
+def _location_token(location):
+    """Return a short semantic location token for filenames.
+
+    ``INT. LODGE ROOM - CABIN - DAY`` becomes ``lodge``: the INT/EXT prefix
+    and time-of-day suffix are stripped by parse_slugline, parentheticals
+    such as ``(MOVING)`` are removed, and the first remaining word is used
+    as the location hint. This keeps filenames short and stable (the scene
+    token is the unique part)."""
+    loc = (location or "").strip()
+    if not loc:
+        return ""
+    _, core, _ = parse_slugline(loc)
+    core = (core or loc).strip()
+    # Drop parenthetical movement/qualifier notes: PICKUP (MOVING) -> PICKUP.
+    core = re.sub(r"\([^)]*\)", " ", core)
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", core) if w]
+    if not words:
+        return ""
+    token = _slug(words[0]).lower().strip("_")
+    return token
+
+
+def _semantic_base_name(scene_number, location):
+    """``waif_s042_lodge_v1.png`` when scene and location are known,
+    otherwise ``None`` so the caller falls back to the legacy scheme."""
+    scene_token = _scene_token(scene_number)
+    location_token = _location_token(location)
+    if not scene_token or not location_token:
+        return None
+    return "%s_%s_%s_v1.png" % (file_prefix(), scene_token, location_token)
+
+
+def next_version_name(old_file, scene_number, rows=None, location=""):
     """Return (new_output_file, version_number) for a shot's next render.
 
     A version token (``_vN``) may be followed by a suffix such as ``_copy`` on
@@ -1775,12 +1825,20 @@ def next_version_name(old_file, scene_number, rows=None):
     every shot in a scene would otherwise compute the SAME ``_v1`` name and
     silently overwrite each other's images / share one identity key. Pass
     ``rows`` so the v1 name is uniquified against existing output_files AND
-    files already on disk.
+    files already on disk. If ``location`` is also provided the fresh name
+    uses a semantic base (``waif_s042_lodge_v1.png``); otherwise the legacy
+    ``waif_sc_42_v1.png`` scheme is used unchanged.
 
     Bumping is uniquified the same way: stacked ``_copy`` suffixes let two
     chains converge on one bumped name (``_v3_copy_copy`` -> ``_v4_copy_copy``
     when that file is already another row's), so keep incrementing ``_vN``
-    until the name is free of both the CSV and the frames dir."""
+    until the name is free of both the CSV and the frames dir. Existing
+    output_file bases are preserved exactly so old files, version_history,
+    swap_version and frame-url lookups continue to work."""
+    old_file = (old_file or "").strip()
+    scene_number = (scene_number or "").strip()
+    location = (location or "").strip()
+
     taken = {(r.get("output_file") or "").strip() for r in (rows or [])}
     fd = frames_dir()
 
@@ -1804,7 +1862,9 @@ def next_version_name(old_file, scene_number, rows=None):
             candidate = "%s_v%d%s%s" % (prefix, new_v, suffix, ext)
         return candidate, new_v
 
-    base = "%s_sc_%s_v1.png" % (file_prefix(), scene_number or "XX")
+    base = _semantic_base_name(scene_number, location)
+    if base is None:
+        base = "%s_sc_%s_v1.png" % (file_prefix(), scene_number or "XX")
     if is_free(base):
         return base, 1
     stem, ext = os.path.splitext(base)
@@ -1911,9 +1971,9 @@ def _commit_edit(old_file, img_bytes, edit_prompt, quality=None,
         idx, shot = find_row_by_file(rows, old_file)
         if idx is None:
             raise ApiError("Shot vanished during edit: " + old_file, 409)
-        output_file, new_v = next_version_name(old_file,
-                                               shot.get("scene_number", "XX"),
-                                               rows)
+        output_file, new_v = next_version_name(
+            old_file, shot.get("scene_number", "XX"), rows,
+            location=shot.get("location"))
         fd = frames_dir()
         out_path = os.path.join(fd, output_file)
         os.makedirs(fd, exist_ok=True)
@@ -2566,7 +2626,8 @@ class Handler(BaseHTTPRequestHandler):
                 if _shot_signature(shot) != row_sig:
                     raise ApiError("Shot changed during generation — retry", 409)
             old_file = (shot.get("output_file") or "").strip()
-            output_file, new_v = next_version_name(old_file, scene, rows)
+            output_file, new_v = next_version_name(
+                old_file, scene, rows, location=shot.get("location"))
             fd = frames_dir()
             out_path = os.path.join(fd, output_file)
             os.makedirs(fd, exist_ok=True)
@@ -2875,13 +2936,23 @@ class Handler(BaseHTTPRequestHandler):
             of = (row.get("output_file") or "").strip()
             if of:
                 base, ext = os.path.splitext(of)
-                new_of = "%s_copy%s" % (base, ext)
+                # Copy chains never stack: ``x_v6_copy`` duplicated becomes
+                # ``x_v6_copy2`` (or the next free numbered copy), not
+                # ``x_v6_copy_copy``. Strip every trailing ``_copyN`` from
+                # the source base before re-adding a fresh, non-stacked one.
+                copy_base = re.sub(r"(?:_copy\d*)+$", "", base) or base
+                new_of = "%s_copy%s" % (copy_base, ext)
                 n = 2
                 while not _dup_free(new_of):
-                    new_of = "%s_copy%d%s" % (base, n, ext)
+                    new_of = "%s_copy%d%s" % (copy_base, n, ext)
                     n += 1
             else:
-                new_of = "%s_dup_%d.png" % (file_prefix(), int(time.time()))
+                # Blank source row: fall through to the same fresh-name logic
+                # generation uses, so scene + location get a semantic name
+                # (and collisions are checked the same way).
+                new_of = next_version_name(
+                    "", row.get("scene_number", "XX"), rows,
+                    location=row.get("location"))[0]
             new_row["output_file"] = new_of
             new_row["version_history"] = "[]"
             new_row["shotlist_ref"] = ""

@@ -170,6 +170,67 @@ def test_next_version_name_bumps_and_avoids_collisions(
     assert (name, ver) == ("shot_sc_01_v7_copy.png", 7)
 
 
+def test_next_version_name_semantic_base_names(
+    isolated_frames, monkeypatch
+):
+    monkeypatch.setattr(shot_dash, "file_prefix", lambda: "waif")
+
+    # Scene + location produce a short semantic base: waif_s042_lodge_v1.png.
+    name, ver = shot_dash.next_version_name(
+        "", "42", rows=[], location="INT. LODGE ROOM - CABIN - DAY"
+    )
+    assert (name, ver) == ("waif_s042_lodge_v1.png", 1)
+
+    # Numeric scene ids are zero-padded to three digits so they sort
+    # textually as well as numerically.
+    name, ver = shot_dash.next_version_name(
+        "", "7", rows=[], location="Motel Room"
+    )
+    assert (name, ver) == ("waif_s007_motel_v1.png", 1)
+
+    # The same collision-free v1 uniquification applies to semantic names.
+    (isolated_frames / "waif_s042_lodge_v1.png").write_text(
+        "x", encoding="utf-8"
+    )
+    name, ver = shot_dash.next_version_name(
+        "", "42", rows=[], location="INT. LODGE ROOM - CABIN - DAY"
+    )
+    assert name == "waif_s042_lodge_v1_2.png"
+    assert ver == 1
+
+
+def test_next_version_name_semantic_falls_back_to_legacy_scheme(
+    isolated_frames, monkeypatch
+):
+    monkeypatch.setattr(shot_dash, "file_prefix", lambda: "waif")
+
+    # Missing location falls back to the legacy scene-only scheme.
+    name, ver = shot_dash.next_version_name("", "42", rows=[])
+    assert (name, ver) == ("waif_sc_42_v1.png", 1)
+
+    # Missing scene falls back to the legacy XX placeholder too.
+    name, ver = shot_dash.next_version_name(
+        "", "", rows=[], location="Lodge"
+    )
+    assert (name, ver) == ("waif_sc_XX_v1.png", 1)
+
+
+def test_next_version_name_bump_preserves_legacy_base_with_location(
+    isolated_frames, monkeypatch
+):
+    monkeypatch.setattr(shot_dash, "file_prefix", lambda: "waif")
+
+    # Backward compatibility: when a legacy output_file already exists,
+    # bumping must preserve its base (and _vN position) even when a
+    # semantic location is available; otherwise existing version_history
+    # entries and _frame_url lookups would point at the wrong chain.
+    name, ver = shot_dash.next_version_name(
+        "waif_sc_47_v2.png", "47", rows=[],
+        location="INT. PICKUP (MOVING) - DAY",
+    )
+    assert (name, ver) == ("waif_sc_47_v3.png", 3)
+
+
 class _JsonStub:
     """Minimal stand-in for Handler._json during api_duplicate tests."""
 
@@ -202,6 +263,77 @@ def test_duplicate_copy_chain_gets_non_stacked_name(
     shot_dash.Handler.api_duplicate(second, {"output_file": original})
     assert second.payload["row"]["output_file"] == "shot_sc_01_v6_copy2.png"
     assert not second.payload["row"]["output_file"].endswith("_copy_copy.png")
+
+
+def test_duplicate_of_copy_never_stacks_copy_suffix(
+    isolated_csv, isolated_frames
+):
+    original = "shot_sc_01_v6.png"
+    rows = [{c: "" for c in shot_dash.CSV_COLUMNS}]
+    rows[0].update(
+        scene_number="01",
+        shot_number="1",
+        output_file=original,
+        status="generated",
+    )
+    with shot_dash.CSV_LOCK:
+        shot_dash.write_csv(rows, list(shot_dash.CSV_COLUMNS))
+
+    first = _JsonStub()
+    shot_dash.Handler.api_duplicate(first, {"output_file": original})
+    first_copy = first.payload["row"]["output_file"]
+    assert first_copy == "shot_sc_01_v6_copy.png"
+
+    # Duplicating the copy must join the same numbered copy chain instead
+    # of stacking another _copy suffix.
+    second = _JsonStub()
+    shot_dash.Handler.api_duplicate(second, {"output_file": first_copy})
+    assert second.payload["row"]["output_file"] == "shot_sc_01_v6_copy2.png"
+    assert "_copy_copy" not in second.payload["row"]["output_file"]
+
+    # And the chain keeps numbering cleanly from there.
+    third = _JsonStub()
+    shot_dash.Handler.api_duplicate(
+        third, {"output_file": second.payload["row"]["output_file"]}
+    )
+    assert third.payload["row"]["output_file"] == "shot_sc_01_v6_copy3.png"
+    assert "_copy_copy" not in third.payload["row"]["output_file"]
+
+
+def test_swap_version_keeps_consuming_version_history_filenames(
+    isolated_csv, isolated_frames
+):
+    # Backward compatibility: swap_version compares against version_history
+    # and moves the current output_file into that same JSON list. Filenames
+    # produced by the new naming logic must still work with this flow.
+    rows = [{c: "" for c in shot_dash.CSV_COLUMNS}]
+    rows[0].update(
+        scene_number="01",
+        shot_number="1",
+        output_file="shot_sc_01_v7.png",
+        status="generated",
+        version_history='["shot_sc_01_v6.png"]',
+    )
+    with shot_dash.CSV_LOCK:
+        shot_dash.write_csv(rows, list(shot_dash.CSV_COLUMNS))
+
+    (isolated_frames / "shot_sc_01_v6.png").write_text("v6", encoding="utf-8")
+    (isolated_frames / "shot_sc_01_v7.png").write_text("v7", encoding="utf-8")
+
+    stub = _JsonStub()
+    shot_dash.Handler.api_swap_version(
+        stub, {"output_file": "shot_sc_01_v7.png",
+               "swap_file": "shot_sc_01_v6.png"}
+    )
+
+    assert stub.payload["current"] == "shot_sc_01_v6.png"
+    assert stub.payload["history"] == ["shot_sc_01_v7.png"]
+
+    # The CSV row itself is updated too.
+    with shot_dash.CSV_LOCK:
+        rows, _ = shot_dash.read_csv()
+    assert rows[0]["output_file"] == "shot_sc_01_v6.png"
+    assert rows[0]["version_history"] == '["shot_sc_01_v7.png"]'
 
 
 def test_csv_roundtrip_preserves_multiline_fields(isolated_csv):
