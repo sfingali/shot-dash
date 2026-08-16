@@ -152,6 +152,72 @@ EDIT_SUFFIX = (". Keep everything else the same: composition, lighting, "
                "palette, mood. Photorealistic cinematic still from an indie "
                "horror film. No text, no watermark, no logos.")
 
+EDIT_STYLE_SUFFIX = (". Photorealistic cinematic still from an indie "
+                     "horror film. No text, no watermark, no logos.")
+
+# Carry-over controls for image-to-image edits. Each option maps to a
+# checkbox in the edit modal; the backend appends one explicit instruction
+# per option (keep-identical when checked, may-change-freely when not).
+CARRY_OVER_RULES = [
+    {"key": "composition", "label": "Composition",
+     "keep": "Keep the composition and framing IDENTICAL to the source image",
+     "free": "Composition may change freely"},
+    {"key": "characters", "label": "Characters",
+     "keep": "Keep the characters IDENTICAL to the source image",
+     "free": "Characters may change freely"},
+    {"key": "lighting", "label": "Lighting",
+     "keep": "Keep the lighting IDENTICAL to the source image",
+     "free": "Lighting may change freely"},
+    {"key": "color_palette", "label": "Color palette",
+     "keep": "Keep the color palette IDENTICAL to the source image",
+     "free": "Color palette may change freely"},
+    {"key": "lens_look", "label": "Lens/look",
+     "keep": "Keep the lens and overall look IDENTICAL to the source image",
+     "free": "Lens and look may change freely"},
+    {"key": "background_setting", "label": "Background/setting",
+     "keep": "Keep the background and setting IDENTICAL to the source image",
+     "free": "Background and setting may change freely"},
+]
+
+
+def parse_carry_over(carry_over):
+    """Normalize a modal carry_over value into {key: bool} for every rule.
+
+    Accepts a dict (fresh from the frontend) or the JSON string persisted in
+    the CSV. Missing/blank values default every option to True so legacy rows
+    and older clients keep the original preserve-everything edit behaviour.
+    """
+    if isinstance(carry_over, str):
+        raw = carry_over.strip()
+        if not raw:
+            return {r["key"]: True for r in CARRY_OVER_RULES}
+        try:
+            carry_over = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            return {r["key"]: True for r in CARRY_OVER_RULES}
+    if not isinstance(carry_over, dict):
+        return {r["key"]: True for r in CARRY_OVER_RULES}
+
+    def _truth(value):
+        if isinstance(value, str):
+            return value.strip().lower() in ("1", "true", "yes", "on")
+        return bool(value)
+
+    return {r["key"]: _truth(carry_over.get(r["key"], True))
+            for r in CARRY_OVER_RULES}
+
+
+def build_carry_over_instructions(carry_over):
+    """Return one explicit edit instruction per carry-over option.
+
+    Checked options produce "Keep ... IDENTICAL to the source image";
+    unchecked options produce "... may change freely". The result is appended
+    to edit_instructions by /api/edit.
+    """
+    co = parse_carry_over(carry_over)
+    return [r["keep"] if co[r["key"]] else r["free"]
+            for r in CARRY_OVER_RULES]
+
 # Vision model used by /api/describe_ref (reference image -> text).
 VISION_MODEL = "gpt-4o"
 VISION_URL = "https://api.openai.com/v1/chat/completions"
@@ -770,7 +836,7 @@ CSV_COLUMNS = [
     "fountain_description", "fountain_text", "iteration_history",
     "characters", "location", "generation_method", "iteration_count",
     "source_frame", "estimated_cost", "prompt", "output_file", "status",
-    "endpoint", "version_history", "hero_tags", "shotlist_ref",
+    "endpoint", "version_history", "hero_tags", "shotlist_ref", "carry_over",
 ]
 
 
@@ -1959,11 +2025,13 @@ def hero_regen_prompt(hero):
 
 
 def _commit_edit(old_file, img_bytes, edit_prompt, quality=None,
-                  model=None):
+                  model=None, carry_over=None):
     """Write an edited frame to disk and version-bump its CSV row. Shared
     by /api/edit and the mass-regeneration worker.
     REQUIRES: caller must NOT hold CSV_LOCK (this function acquires it).
-    SIDE EFFECTS: writes the new frame file AND rewrites the shots CSV."""
+    SIDE EFFECTS: writes the new frame file AND rewrites the shots CSV.
+    When carry_over is not None it is persisted on the shot row (it should
+    already be a JSON string from parse_carry_over)."""
     quality = quality if quality in QUALITY_LEVELS else active_quality()
     model = model if model in IMAGE_MODELS else active_model()
     with CSV_LOCK:
@@ -1995,6 +2063,8 @@ def _commit_edit(old_file, img_bytes, edit_prompt, quality=None,
         shot["prompt"] = edit_prompt
         shot["source_frame"] = old_file
         shot["iteration_count"] = str(new_v)
+        if carry_over is not None:
+            shot["carry_over"] = carry_over
         history = clean_version_history(shot)
         write_csv(rows, fieldnames)
     return output_file, new_v, history
@@ -2665,10 +2735,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_edit(self, data):
         # CONTRACT: body = {edit_instructions, edit_suffix?, hero_tags?,
-        # quality?} + resolve_row payload (output_file | row_index).
-        # hero_tags is comma-separated names/ids; edit_suffix replaces the
-        # built-in EDIT_SUFFIX when non-empty (frontend "Edit behaviour"
-        # field). The client loops for multi-edit (count is client-side).
+        # carry_over?, quality?} + resolve_row payload (output_file |
+        # row_index). hero_tags is comma-separated names/ids; edit_suffix
+        # replaces the built-in suffix when non-empty (frontend "Edit
+        # behaviour" field); carry_over is a dict of checkbox values whose
+        # explicit keep/free instructions are appended to edit_instructions.
+        # The client loops for multi-edit (count is client-side).
         edit_instructions = (data.get("edit_instructions") or "").strip()
         if not edit_instructions:
             raise ApiError("Missing edit_instructions")
@@ -2700,12 +2772,23 @@ class Handler(BaseHTTPRequestHandler):
                     "Keep this element exactly consistent — " + f
                     for f in fragments))
         parts.append(edit_instructions)
+        carry_over_provided = "carry_over" in data
+        if carry_over_provided:
+            parts.extend(build_carry_over_instructions(data.get("carry_over")))
         edit_prompt = ". ".join(parts).rstrip(".")
         suffix = (data.get("edit_suffix") or "").strip()
         if suffix:
             edit_prompt += ". " + suffix
+        elif carry_over_provided:
+            # The carry-over checkboxes already spell out what is locked and
+            # what may change, so fall back to the style-only suffix instead
+            # of the legacy EDIT_SUFFIX (whose "keep everything else" line
+            # would contradict an unchecked box).
+            edit_prompt += EDIT_STYLE_SUFFIX
         else:
             edit_prompt += EDIT_SUFFIX
+        carry_over_json = json.dumps(parse_carry_over(data.get("carry_over"))) \
+            if carry_over_provided else None
         key = require_openai_key()
         quality = requested_quality(data)
         model = requested_model(data)
@@ -2713,7 +2796,7 @@ class Handler(BaseHTTPRequestHandler):
                                       model)
         output_file, new_v, history = _commit_edit(old_file, img_bytes,
                                                    edit_prompt, quality,
-                                                   model)
+                                                   model, carry_over_json)
         self._json({"ok": True, "output_file": output_file,
                     "size_kb": len(img_bytes) // 1024, "version": new_v,
                     "history": history})
