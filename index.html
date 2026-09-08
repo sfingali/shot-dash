@@ -437,6 +437,27 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 .gen-mode{background:var(--blue-dim);color:var(--blue);text-transform:none}
 .gen-mode.edit{background:var(--purple-dim);color:var(--purple)}
 .gen-note{font-size:11px;color:var(--text-faint);border-top:1px solid var(--border);padding-top:var(--s2)}
+.gen-aspect-custom-row{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
+.gen-num{width:92px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:var(--r1);padding:6px 8px;font:inherit;font-size:12px}
+.gen-num:focus{border-color:var(--accent);outline:none}
+.gen-x{color:var(--text-faint);font-size:11px}
+.gen-hint{font-size:10px;color:var(--text-faint)}
+.gen-additions{display:flex;flex-direction:column;gap:var(--s2);border-top:1px solid var(--border);padding-top:var(--s3)}
+.gen-add-head{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);flex-wrap:wrap}
+.gen-add-head label{font-size:10px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.08em}
+.gen-add-hint{text-transform:none;letter-spacing:0;opacity:.7;margin-left:var(--s1)}
+.gen-add-pos{display:flex;align-items:center;gap:var(--s2)}
+.gen-add-pos label{font-size:10px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.08em}
+.gen-add-pos .select{min-width:110px}
+.gen-add-text,.gen-add-input{width:100%;background:var(--surface);color:var(--text);border:1px solid var(--border);border-left:2px solid var(--border-strong);border-radius:var(--r2);padding:var(--s2) var(--s3);font:inherit;font-size:13px;line-height:1.5;resize:vertical}
+.gen-add-text:focus,.gen-add-input:focus{border-color:var(--border-strong);border-left-color:var(--accent);outline:none}
+.gen-add-text::placeholder,.gen-add-input::placeholder{color:var(--text-faint)}
+.gen-add-row{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
+.gen-add-row .select{min-width:180px}
+.gen-add-row .gen-add-input{flex:1 1 260px;width:auto}
+.gen-add-saved{font-size:10px;color:var(--text-faint)}
+.gen-final{font-size:11px;color:var(--text-faint);display:flex;gap:var(--s2);align-items:baseline;flex-wrap:wrap}
+.gen-final code{color:var(--text);background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r1);padding:2px 6px;font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word}
 .gen-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:var(--s4);align-content:start}
 .gen-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r2);overflow:hidden;display:flex;flex-direction:column;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .12s,box-shadow .12s,border-color .12s}
 .gen-card:hover{transform:translateY(-2px);border-color:var(--border-strong);box-shadow:0 6px 22px rgba(0,0,0,.5)}
@@ -707,11 +728,11 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
           </div>
           <div class="gen-field">
             <label for="genericAspect">Aspect</label>
-            <select id="genericAspect" class="select">
-              <option value="landscape">Landscape</option>
-              <option value="square">Square</option>
-              <option value="portrait">Portrait</option>
-            </select>
+            <select id="genericAspect" class="select"></select>
+          </div>
+          <div class="gen-field" id="genericAspectCustomWrap" hidden>
+            <label>Custom size</label>
+            <div class="gen-aspect-custom-row" id="genericAspectCustomRow"></div>
           </div>
           <div class="gen-field">
             <label for="genericQuality">Quality</label>
@@ -726,6 +747,35 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
             <button class="btn btn-accent" id="genericRunBtn" data-gact="run">&#9889; Generate</button>
           </div>
         </div>
+      </div>
+      <div class="gen-additions">
+        <div class="gen-add-head">
+          <label for="genericAddition">Prompt additions
+            <span class="gen-add-hint">recurring &mdash; sent exactly as typed</span>
+          </label>
+          <div class="gen-add-pos">
+            <label for="genericAdditionPos">Join</label>
+            <select id="genericAdditionPos" class="select">
+              <option value="append">Append</option>
+              <option value="prepend">Prepend</option>
+            </select>
+          </div>
+        </div>
+        <textarea id="genericAddition" class="gen-add-text" rows="2" placeholder="Extra prompt text kept between sessions, e.g. shot on 1970s Kodak film, heavy grain"></textarea>
+        <div class="gen-add-row">
+          <select id="genericTemplateSelect" class="select">
+            <option value="">&mdash; saved templates &mdash;</option>
+          </select>
+          <button class="btn btn-ghost" id="genericTemplateInsert" type="button">Insert</button>
+          <button class="btn btn-ghost" id="genericTemplateSave" type="button">Save as template</button>
+          <button class="btn btn-ghost" id="genericTemplateDelete" type="button">Delete</button>
+        </div>
+        <div class="gen-add-row">
+          <input id="genericFillInstruction" class="gen-add-input" placeholder="Describe the addition, e.g. '1970s Kodak film, heavy grain'">
+          <button class="btn btn-ghost" id="genericFillBtn" type="button">Draft with AI</button>
+          <span class="gen-add-saved" id="genericAddSaved"></span>
+        </div>
+        <div class="gen-final"><span class="gf-label">Sent exactly:</span> <code id="genericFinalText"></code></div>
       </div>
       <div class="gen-note" id="genericNote">Your prompt is sent to the provider exactly as typed &mdash; no house style, no rewriting.</div>
       <div class="gen-gallery" id="genericGallery"></div>
@@ -4826,7 +4876,7 @@ function refreshShots(){
 const GENERIC_MAX_EDGE = 2048;        // longest edge of an uploaded source
 const GENERIC_PNG_LIMIT = 6 * 1024 * 1024;   // over this, re-encode as JPEG
 const GENERIC_QUALITY_LABELS = {auto: 'Auto', low: 'Low', medium: 'Medium', high: 'High'};
-const G = {providers: [], items: [], sourceFile: '', sourceName: '', busy: false, maxImages: 4};
+const G = {providers: [], items: [], sourceFile: '', sourceName: '', busy: false, maxImages: 4, templates: []};
 
 function genericProvider(){ return G.providers.find(p => p.id === $('genericProvider').value) || null; }
 function genericModelSpec(){
@@ -4861,6 +4911,7 @@ function renderGenericModels(){
     '<option value="' + escA(m.id) + '">' + esc(m.label) + '</option>').join('');
   if (models.some(m => m.id === cur)) sel.value = cur;
   else if (models.length) sel.value = models[0].id;
+  renderGenericAspects();
   updateGenericMode();
 }
 /* Quality and Images are per-model: only some models expose a quality knob,
@@ -4914,6 +4965,179 @@ function updateGenericMode(){
   btn.innerHTML = edit ? '✎ Edit' : '⚡ Generate';
   btn.disabled = G.busy || !$('genericModel').value;
 }
+/* --- aspect: per-model options, plus a custom row where the model's own
+   schema takes free dimensions. Values are wire tokens the server validates
+   again, so the UI never sends a size the provider would refuse. */
+function renderGenericAspects(){
+  const sel = $('genericAspect');
+  const spec = genericModelSpec() || {};
+  const opts = spec.aspect_options || [];
+  const cur = sel.value;
+  if (!opts.length){
+    sel.innerHTML = '<option value="landscape">Landscape</option>' +
+                    '<option value="square">Square</option>' +
+                    '<option value="portrait">Portrait</option>';
+  } else {
+    sel.innerHTML = opts.map(o =>
+      '<option value="' + escA(o.value) + '">' + esc(o.label) + '</option>').join('') +
+      (spec.aspect_custom ? '<option value="custom">Custom&hellip;</option>' : '');
+    // Keep the same ratio across a model switch when that model offers it.
+    sel.value = opts.some(o => o.value === cur) ? cur : opts[0].value;
+  }
+  renderGenericAspectCustom();
+}
+function renderGenericAspectCustom(){
+  const spec = genericModelSpec() || {};
+  const rule = spec.aspect_custom || null;
+  const wrap = $('genericAspectCustomWrap');
+  const row = $('genericAspectCustomRow');
+  if (!rule || $('genericAspect').value !== 'custom'){
+    wrap.hidden = true;
+    row.innerHTML = '';
+    updateGenericFinal();
+    return;
+  }
+  if (rule.mode === 'ratio'){
+    row.innerHTML = '<input id="genericAspectRatio" class="gen-add-input" ' +
+      'placeholder="between ' + escA(rule.min) + ' and ' + escA(rule.max) +
+      ', e.g. 2.3:1">';
+  } else {
+    row.innerHTML =
+      '<input id="genericAspectW" type="number" class="gen-num" min="' + rule.min +
+      '" max="' + rule.max + '" step="' + rule.step + '" placeholder="width">' +
+      '<span class="gen-x">&times;</span>' +
+      '<input id="genericAspectH" type="number" class="gen-num" min="' + rule.min +
+      '" max="' + rule.max + '" step="' + rule.step + '" placeholder="height">' +
+      '<span class="gen-hint">multiples of ' + rule.step + ', ' + rule.min +
+      '&ndash;' + rule.max + '</span>';
+  }
+  wrap.hidden = false;
+  updateGenericFinal();
+}
+function genericCustomPayload(){
+  if ($('genericAspect').value !== 'custom') return null;
+  const rule = (genericModelSpec() || {}).aspect_custom;
+  if (!rule) return null;
+  if (rule.mode === 'ratio'){
+    const el = $('genericAspectRatio');
+    const value = el ? el.value.trim() : '';
+    return value ? {ratio: value} : null;
+  }
+  const w = $('genericAspectW'), h = $('genericAspectH');
+  if (!w || !h || !w.value || !h.value) return null;
+  return {width: parseInt(w.value, 10), height: parseInt(h.value, 10)};
+}
+
+/* --- recurring additions + saved templates -------------------------------- */
+/* The additions box is one more user-typed string. It is joined to the prompt
+   with a single space, exactly as typed on both sides, and the preview below
+   shows the literal result. No client-side templating, ever. */
+let GENERIC_SAVE_TIMER = null;
+function updateGenericFinal(){
+  const base = $('genericPrompt').value;
+  const add = $('genericAddition').value;
+  const pos = $('genericAdditionPos').value || 'append';
+  $('genericFinalText').textContent = add === '' ? base
+    : (pos === 'prepend' ? add + ' ' + base : base + ' ' + add);
+}
+function renderGenericTemplates(){
+  const sel = $('genericTemplateSelect');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">&mdash; saved templates &mdash;</option>' +
+    G.templates.map(t => '<option value="' + escA(t.id) + '">' + esc(t.name) +
+                         '</option>').join('');
+  if (G.templates.some(t => t.id === cur)) sel.value = cur;
+}
+async function loadGenericPromptState(){
+  try {
+    const d = await api('api/generic/prompt-state');
+    G.templates = d.templates || [];
+    $('genericAddition').value = d.addition || '';
+    $('genericAdditionPos').value = d.position === 'prepend' ? 'prepend' : 'append';
+    renderGenericTemplates();
+    updateGenericFinal();
+  } catch (e){ /* the tab still works without saved state */ }
+}
+function scheduleGenericStateSave(){
+  if (GENERIC_SAVE_TIMER) clearTimeout(GENERIC_SAVE_TIMER);
+  GENERIC_SAVE_TIMER = setTimeout(saveGenericPromptState, 700);
+}
+async function saveGenericPromptState(){
+  try {
+    await api('api/generic/prompt-state',
+              {addition: $('genericAddition').value,
+               position: $('genericAdditionPos').value || 'append'});
+    const tick = $('genericAddSaved');
+    tick.textContent = 'saved';
+    setTimeout(() => { tick.textContent = ''; }, 1500);
+  } catch (e){ toast(e.message, {error: true}); }
+}
+async function genericSaveTemplate(){
+  const text = $('genericAddition').value;
+  if (!text){ toast('The additions box is empty', {error: true}); return; }
+  const suggested = text.replace(/\s+/g, ' ').trim().slice(0, 40);
+  const name = window.prompt('Template name', suggested);
+  if (name === null) return;
+  try {
+    const d = await api('api/generic/templates', {name: name.trim(), text});
+    G.templates = d.templates || [];
+    renderGenericTemplates();
+    if (d.template) $('genericTemplateSelect').value = d.template.id;
+    toast('Template saved');
+  } catch (e){ toast(e.message, {error: true}); }
+}
+function genericInsertTemplate(){
+  const id = $('genericTemplateSelect').value;
+  if (!id){ toast('Pick a template first', {error: true}); return; }
+  const t = G.templates.find(x => x.id === id);
+  if (!t) return;
+  $('genericAddition').value = t.text;
+  updateGenericFinal();
+  saveGenericPromptState();
+}
+async function genericDeleteTemplate(){
+  const id = $('genericTemplateSelect').value;
+  if (!id){ toast('Pick a template first', {error: true}); return; }
+  const t = G.templates.find(x => x.id === id);
+  if (!window.confirm('Delete template "' + (t ? t.name : '') + '"?')) return;
+  try {
+    const d = await api('api/generic/templates/delete', {id});
+    G.templates = d.templates || [];
+    renderGenericTemplates();
+    toast('Template deleted');
+  } catch (e){ toast(e.message, {error: true}); }
+}
+async function genericDraftAddition(){
+  const instruction = $('genericFillInstruction').value.trim();
+  if (!instruction){ toast('Describe the addition you want', {error: true}); return; }
+  const btn = $('genericFillBtn');
+  btn.disabled = true;
+  btn.textContent = 'Drafting\u2026';
+  try {
+    const d = await api('api/generic/prompt-fill', {instruction});
+    $('genericAddition').value = d.text || '';
+    updateGenericFinal();
+    saveGenericPromptState();
+    toast('Draft added &mdash; edit it before generating');
+  } catch (e){ toast(e.message, {error: true}); }
+  finally { btn.disabled = false; btn.textContent = 'Draft with AI'; }
+}
+$('genericAspect').addEventListener('change', renderGenericAspectCustom);
+$('genericAspectCustomWrap').addEventListener('input', updateGenericFinal);
+$('genericPrompt').addEventListener('input', updateGenericFinal);
+$('genericAddition').addEventListener('input', () => {
+  updateGenericFinal();
+  scheduleGenericStateSave();
+});
+$('genericAdditionPos').addEventListener('change', () => {
+  updateGenericFinal();
+  saveGenericPromptState();
+});
+$('genericTemplateInsert').addEventListener('click', genericInsertTemplate);
+$('genericTemplateSave').addEventListener('click', genericSaveTemplate);
+$('genericTemplateDelete').addEventListener('click', genericDeleteTemplate);
+$('genericFillBtn').addEventListener('click', genericDraftAddition);
+
 async function fetchGenericProviders(){
   try {
     const d = await api('api/generic/providers');
@@ -5022,7 +5246,16 @@ async function genericRun(){
   if (!provider || !model){ toast('Pick a provider and model', {error: true}); return; }
   const prov = genericProvider();
   if (prov && !prov.available){ toast(prov.label + ' has no API key configured', {error: true}); return; }
-  const body = {prompt, provider, model, aspect: $('genericAspect').value,
+  const aspect = $('genericAspect').value || 'landscape';
+  const custom = genericCustomPayload();
+  if (aspect === 'custom' && !custom){
+    toast('Fill in the custom aspect size first', {error: true}); return;
+  }
+  // The additions are sent as their own field; the server joins them to the
+  // prompt with one space and never rewrites either part.
+  const body = {prompt, provider, model, aspect, custom,
+                addition: $('genericAddition').value,
+                addition_position: $('genericAdditionPos').value || 'append',
                 quality: $('genericQuality').value || 'medium',
                 count: parseInt($('genericImages').value, 10) || 1,
                 source_file: G.sourceFile || null};
@@ -5147,6 +5380,7 @@ refreshAll();
 // rather than riding refreshAll()/refreshData().
 fetchGenericProviders();
 fetchGenericGallery();
+loadGenericPromptState();
 
 </script>
 </body>
