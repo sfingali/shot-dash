@@ -4876,7 +4876,7 @@ function refreshShots(){
 const GENERIC_MAX_EDGE = 2048;        // longest edge of an uploaded source
 const GENERIC_PNG_LIMIT = 6 * 1024 * 1024;   // over this, re-encode as JPEG
 const GENERIC_QUALITY_LABELS = {auto: 'Auto', low: 'Low', medium: 'Medium', high: 'High'};
-const G = {providers: [], items: [], sourceFile: '', sourceName: '', busy: false, maxImages: 4, templates: []};
+const G = {providers: [], items: [], sourceFile: '', sourceName: '', running: 0, lastRunAt: 0, maxImages: 4, templates: []};
 
 function genericProvider(){ return G.providers.find(p => p.id === $('genericProvider').value) || null; }
 function genericModelSpec(){
@@ -4963,7 +4963,14 @@ function updateGenericMode(){
     : 'No source image — this runs text-to-image generation';
   const btn = $('genericRunBtn');
   btn.innerHTML = edit ? '✎ Edit' : '⚡ Generate';
-  btn.disabled = G.busy || !$('genericModel').value;
+  // Never disabled by an in-flight run: generations are independent and the
+  // server is threaded (ThreadingHTTPServer + 5-way semaphore), so another can
+  // start while one is still going. The dock lists every job.
+  btn.disabled = !$('genericModel').value;
+  btn.title = G.running
+    ? G.running + ' generation' + (G.running === 1 ? '' : 's') +
+      ' in flight — you can start another'
+    : '';
 }
 /* --- aspect: per-model options, plus a custom row where the model's own
    schema takes free dimensions. Values are wire tokens the server validates
@@ -5236,7 +5243,10 @@ document.addEventListener('paste', e => {
 
 /* --- run ----------------------------------------------------------------- */
 async function genericRun(){
-  if (G.busy) return;
+  // Concurrent runs are allowed by design. The only guard is a double-click
+  // debounce: a deliberate second run is seconds later, a misfire is < 600ms.
+  if (Date.now() - G.lastRunAt < 600) return;
+  G.lastRunAt = Date.now();
   // Read the raw textarea value: no trim, no normalization — the server gets
   // exactly these bytes. Only the emptiness CHECK ignores whitespace.
   const prompt = $('genericPrompt').value;
@@ -5261,7 +5271,7 @@ async function genericRun(){
                 source_file: G.sourceFile || null};
   const mode = genericHasSource() ? 'Edit' : 'Generate';
   const label = (prov ? prov.label : provider) + ' · ' + model;
-  G.busy = true;
+  G.running++;
   updateGenericMode();
   const end = startJob(mode + ': ' + label);
   try {
@@ -5275,7 +5285,7 @@ async function genericRun(){
   } catch (e){ toast(e.message, {error: true}); }
   finally {
     end();
-    G.busy = false;
+    G.running = Math.max(0, G.running - 1);
     updateGenericMode();
   }
 }
