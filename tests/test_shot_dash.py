@@ -7,6 +7,7 @@ socket.
 
 import base64
 import csv
+import os
 import json
 import threading
 import time
@@ -2359,3 +2360,22 @@ def test_prompt_fill_rejects_null_and_overlong_output(monkeypatch):
             lambda *a, _c=content, **k: {"choices": [{"message":
                                                       {"content": _c}}]})
         assert _api_error(shot_dash.generic_prompt_fill, "grain").status == 502
+
+
+# --- concurrent generic generations (2026-09-08) ---------------------------
+# Requirement: a new generation can start while another is still running.
+# Backend precondition — the route is throttled (semaphore), not serialised.
+def test_generic_generate_can_run_concurrently():
+    assert "/api/generic/generate" in shot_dash.THROTTLED_ROUTES
+    assert shot_dash.GEN_CONCURRENCY >= 2
+
+
+# Frontend regression — the Generic tab used to gate on a single G.busy flag,
+# so a second Generate click was swallowed until the first finished.
+def test_generic_ui_allows_a_second_run_while_one_is_in_flight():
+    html = open(os.path.join(os.path.dirname(shot_dash.__file__),
+                             "index.html")).read()
+    assert "G.busy" not in html
+    assert "btn.disabled = !$('genericModel').value;" in html
+    assert "G.running++" in html
+    assert "Date.now() - G.lastRunAt < 600" in html   # double-click debounce
