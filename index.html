@@ -413,6 +413,47 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 .c-card .c-file{font-size:10px;color:var(--text-faint);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .c-card .c-curated{font-size:11px;color:var(--text-dim);line-height:1.45;max-height:44px;overflow:hidden}
 
+/* ============ Generic pass-through tab ============ */
+.gen-wrap{flex:1;overflow:auto;min-height:0;padding:var(--s4);display:flex;flex-direction:column;gap:var(--s3)}
+.gen-compose{display:flex;gap:var(--s4);align-items:flex-start;flex-wrap:wrap}
+.gen-compose-main{flex:1 1 420px;min-width:280px;display:flex;flex-direction:column;gap:var(--s2)}
+.gen-prompt{width:100%;background:var(--surface);color:var(--text);border:1px solid var(--border);border-left:2px solid var(--accent);border-radius:var(--r2);padding:var(--s3);font:inherit;font-size:14px;line-height:1.6;resize:vertical;min-height:96px}
+.gen-prompt::placeholder{color:var(--text-faint)}
+.gen-prompt:focus{border-color:var(--border-strong);border-left-color:var(--accent-strong);outline:none}
+.gen-drop{border:1px dashed var(--border-strong);border-radius:var(--r2);padding:var(--s2) var(--s3);color:var(--text-dim);font-size:12px;cursor:pointer;background:var(--surface);transition:border-color .12s,color .12s,background .12s}
+.gen-drop:hover,.gen-drop.over{border-color:var(--accent);color:var(--accent);background:var(--accent-dim)}
+.gen-drop .gd-mark{color:var(--text-faint);margin-right:var(--s1)}
+.gen-drop:hover .gd-mark,.gen-drop.over .gd-mark{color:var(--accent)}
+.gd-file{display:flex;align-items:center;gap:var(--s2)}
+.gd-file img{width:64px;height:36px;object-fit:cover;border:1px solid var(--border);border-radius:var(--r1);background:#000;flex-shrink:0}
+.gd-name{flex:1;min-width:0;font-family:var(--mono);font-size:11px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gd-clear{flex-shrink:0;padding:2px 8px}
+.gd-clear:hover{color:var(--red)}
+.gen-controls{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:var(--s3);align-items:flex-end}
+.gen-field{display:flex;flex-direction:column;gap:var(--s1)}
+.gen-field label{font-size:10px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.08em}
+.gen-field .select{min-width:150px}
+.gen-go{display:flex;align-items:center;gap:var(--s2)}
+.gen-mode{background:var(--blue-dim);color:var(--blue);text-transform:none}
+.gen-mode.edit{background:var(--purple-dim);color:var(--purple)}
+.gen-note{font-size:11px;color:var(--text-faint);border-top:1px solid var(--border);padding-top:var(--s2)}
+.gen-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:var(--s4);align-content:start}
+.gen-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r2);overflow:hidden;display:flex;flex-direction:column;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .12s,box-shadow .12s,border-color .12s}
+.gen-card:hover{transform:translateY(-2px);border-color:var(--border-strong);box-shadow:0 6px 22px rgba(0,0,0,.5)}
+.gen-card .gc-media{position:relative;width:100%;aspect-ratio:16/9;background:#000;overflow:hidden;cursor:zoom-in}
+.gen-card .gc-media img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .15s}
+.gen-card:hover .gc-media img{transform:scale(1.03)}
+.gen-card .gc-ov{position:absolute;top:var(--s2);left:var(--s2);right:var(--s2);display:flex;gap:4px;flex-wrap:wrap;z-index:1}
+.gen-card .gc-ov .pill{box-shadow:0 1px 4px rgba(0,0,0,.6);background:rgba(11,12,14,.82);color:var(--text);text-transform:none}
+.gen-card .gc-body{padding:var(--s2) var(--s3);display:flex;flex-direction:column;gap:var(--s1);flex:1}
+.gen-card .gc-prompt{font-size:12px;color:var(--text-dim);line-height:1.5;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;cursor:copy}
+.gen-card .gc-prompt:hover{color:var(--text)}
+.gen-card .gc-meta{font-size:10px;color:var(--text-faint);font-variant-numeric:tabular-nums}
+.gen-card .gc-acts{display:flex;gap:4px;padding:var(--s2) var(--s3);border-top:1px solid var(--border)}
+.gen-card .gc-acts button{flex:1;padding:3px 0;font-size:11px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r1);cursor:pointer;color:var(--text-dim)}
+.gen-card .gc-acts button:hover{border-color:var(--accent);color:var(--accent);background:var(--surface-3)}
+.gen-card .gc-acts button.del:hover{border-color:var(--red);color:var(--red)}
+
 /* ============ Responsive ============ */
 @media(max-width:960px){
   .viewer{flex-direction:column;max-height:60vh;overflow-y:auto}
@@ -439,6 +480,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
     <button class="tab" data-tab="costs" id="tabBtnCosts">Costs</button>
     <button class="tab" data-tab="consistency" id="tabBtnConsistency">Consistency</button>
     <button class="tab" data-tab="archive" id="tabBtnArchive">Archive <span class="n" id="archCount"></span></button>
+    <button class="tab" data-tab="generic" id="tabBtnGeneric">Generic <span class="n" id="genericCount"></span></button>
   </div>
   <div class="proj">
     <select id="projectSel" class="select" title="Active project"></select>
@@ -631,6 +673,55 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       <span class="count">Nothing here is deleted &mdash; archived storyboards keep their images and history, binned references stay on disk. Restore returns items to the board.</span>
     </div>
     <div class="cards" id="archiveGrid"></div>
+  </div>
+</div>
+
+<!-- GENERIC TAB -->
+<!-- Pass-through image generation. The prompt is forwarded to the provider
+     VERBATIM: nothing here appends house style, hero fragments or a suffix,
+     and the backend refuses to either. Attach an image to switch to edit. -->
+<div id="tabGeneric" class="content">
+  <div class="col">
+    <div class="gen-wrap">
+      <div class="gen-compose">
+        <div class="gen-compose-main">
+          <textarea id="genericPrompt" class="gen-prompt" rows="4" placeholder="Prompt &mdash; sent verbatim, no adaptation"></textarea>
+          <div class="gen-drop" id="genericDrop" tabindex="0" role="button" aria-label="Attach a source image">
+            <div class="gd-idle" id="genericDropIdle"><span class="gd-mark">&#8862;</span> Drop an image, click to browse, or paste</div>
+            <div class="gd-file" id="genericDropFile" style="display:none">
+              <img id="genericDropThumb" alt="">
+              <span class="gd-name" id="genericDropName"></span>
+              <button class="btn btn-ghost gd-clear" type="button" data-gact="clearSource" title="Remove the source image" aria-label="Remove source image">&#10005;</button>
+            </div>
+          </div>
+          <input type="file" id="genericFile" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none" aria-hidden="true">
+        </div>
+        <div class="gen-controls">
+          <div class="gen-field">
+            <label for="genericProvider">Provider</label>
+            <select id="genericProvider" class="select"></select>
+          </div>
+          <div class="gen-field">
+            <label for="genericModel">Model</label>
+            <select id="genericModel" class="select"></select>
+          </div>
+          <div class="gen-field">
+            <label for="genericAspect">Aspect</label>
+            <select id="genericAspect" class="select">
+              <option value="landscape">Landscape</option>
+              <option value="square">Square</option>
+              <option value="portrait">Portrait</option>
+            </select>
+          </div>
+          <div class="gen-go">
+            <span class="pill gen-mode" id="genericMode">Generate</span>
+            <button class="btn btn-accent" id="genericRunBtn" data-gact="run">&#9889; Generate</button>
+          </div>
+        </div>
+      </div>
+      <div class="gen-note" id="genericNote">Your prompt is sent to the provider exactly as typed &mdash; no house style, no rewriting.</div>
+      <div class="gen-gallery" id="genericGallery"></div>
+    </div>
   </div>
 </div>
 
@@ -1604,7 +1695,7 @@ async function resumeDurableJob(job){
 }
 
 /* ============ Tabs ============ */
-const TABS = ['shots','refs','shotlist','costs','consistency','archive'];
+const TABS = ['shots','refs','shotlist','costs','consistency','archive','generic'];
 function switchTab(t){
   if (!TABS.includes(t)) return;
   TABS.forEach(x => {
@@ -1617,6 +1708,7 @@ function switchTab(t){
   if (t === 'costs') fetchCosts();
   if (t === 'consistency') renderConsistency();
   if (t === 'archive') renderArchive();
+  if (t === 'generic') fetchGenericGallery();
 }
 
 /* ============ Data ============ */
@@ -4717,10 +4809,282 @@ function refreshShots(){
   return refreshData();
 }
 
+/* ============ Generic pass-through tab ============
+   Prompt -> image across three providers with NOTHING added to the prompt.
+   Do not introduce any client-side prompt templating here either: what is in
+   #genericPrompt is exactly what the server forwards to the provider.
+   All API paths are relative (the app is served under a Caddy sub-path), and
+   every interaction is delegated off data-* attributes. */
+const GENERIC_MAX_EDGE = 2048;        // longest edge of an uploaded source
+const GENERIC_PNG_LIMIT = 6 * 1024 * 1024;   // over this, re-encode as JPEG
+const G = {providers: [], items: [], sourceFile: '', sourceName: '', busy: false};
+
+function genericProvider(){ return G.providers.find(p => p.id === $('genericProvider').value) || null; }
+function genericHasSource(){ return !!G.sourceFile; }
+function genericModelsFor(prov){
+  if (!prov) return [];
+  // With a source image attached only edit-capable models can run it.
+  return genericHasSource() ? prov.models.filter(m => (m.modes || []).includes('edit')) : prov.models;
+}
+function renderGenericProviders(){
+  const sel = $('genericProvider');
+  const cur = sel.value;
+  sel.innerHTML = G.providers.map(p =>
+    '<option value="' + escA(p.id) + '"' + (p.available ? '' : ' disabled') + '>' +
+    esc(p.label) + (p.available ? '' : ' (no key)') + '</option>').join('');
+  const stillOk = G.providers.some(p => p.id === cur && p.available);
+  if (stillOk) sel.value = cur;
+  else {
+    const firstOk = G.providers.find(p => p.available) || G.providers[0];
+    if (firstOk) sel.value = firstOk.id;
+  }
+  renderGenericModels();
+}
+function renderGenericModels(){
+  const sel = $('genericModel');
+  const cur = sel.value;
+  const models = genericModelsFor(genericProvider());
+  sel.innerHTML = models.map(m =>
+    '<option value="' + escA(m.id) + '">' + esc(m.label) + '</option>').join('');
+  if (models.some(m => m.id === cur)) sel.value = cur;
+  else if (models.length) sel.value = models[0].id;
+  updateGenericMode();
+}
+function updateGenericMode(){
+  const edit = genericHasSource();
+  const badge = $('genericMode');
+  badge.textContent = edit ? 'Edit' : 'Generate';
+  badge.classList.toggle('edit', edit);
+  badge.title = edit ? 'A source image is attached — this runs an image-to-image edit'
+    : 'No source image — this runs text-to-image generation';
+  const btn = $('genericRunBtn');
+  btn.innerHTML = edit ? '✎ Edit' : '⚡ Generate';
+  btn.disabled = G.busy || !$('genericModel').value;
+}
+async function fetchGenericProviders(){
+  try {
+    const d = await api('api/generic/providers');
+    G.providers = d.providers || [];
+  } catch (e){ G.providers = []; toast(e.message, {error: true}); }
+  renderGenericProviders();
+}
+
+/* --- source image: browse / drop / paste --------------------------------- */
+/* Downscale to GENERIC_MAX_EDGE on a canvas, then re-encode. PNG is
+   preferred (lossless); if that would be huge we fall back to JPEG q0.92 so
+   the upload stays inside the 25 MB body ceiling. */
+function genericEncode(file){
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read ' + file.name));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Not a readable image: ' + file.name));
+      img.onload = () => {
+        const scale = Math.min(1, GENERIC_MAX_EDGE / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        cv.getContext('2d').drawImage(img, 0, 0, w, h);
+        let uri = cv.toDataURL('image/png');
+        // dataURL length ~ 4/3 of the encoded byte count.
+        if (uri.length * 0.75 > GENERIC_PNG_LIMIT) uri = cv.toDataURL('image/jpeg', 0.92);
+        resolve(uri);
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+async function genericAttach(file){
+  if (!file) return;
+  if (!/^image\//.test(file.type || '')){ toast('That is not an image file', {error: true}); return; }
+  const end = startJob('Uploading ' + (file.name || 'image'));
+  try {
+    const uri = await genericEncode(file);
+    const d = await api('api/generic/upload', {data: uri, name: file.name || 'pasted.png'});
+    G.sourceFile = d.name;
+    G.sourceName = file.name || d.name;
+    $('genericDropThumb').src = d.thumb_url;
+    $('genericDropName').textContent = G.sourceName;
+    $('genericDropIdle').style.display = 'none';
+    $('genericDropFile').style.display = 'flex';
+    renderGenericModels();
+    toast('Source image attached — switched to Edit');
+  } catch (e){ toast(e.message, {error: true}); }
+  finally { end(); }
+}
+function genericClearSource(){
+  G.sourceFile = ''; G.sourceName = '';
+  $('genericDropThumb').src = '';
+  $('genericDropIdle').style.display = '';
+  $('genericDropFile').style.display = 'none';
+  renderGenericModels();
+}
+$('genericDrop').addEventListener('click', e => {
+  if (e.target.closest('[data-gact="clearSource"]')) return;   // the ✕ handles itself
+  $('genericFile').click();
+});
+$('genericDrop').addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); $('genericFile').click(); }
+});
+$('genericFile').addEventListener('change', e => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';   // allow re-picking the same file
+  genericAttach(f);
+});
+['dragenter','dragover'].forEach(ev =>
+  $('genericDrop').addEventListener(ev, e => { e.preventDefault(); $('genericDrop').classList.add('over'); }));
+['dragleave','dragend'].forEach(ev =>
+  $('genericDrop').addEventListener(ev, () => $('genericDrop').classList.remove('over')));
+$('genericDrop').addEventListener('drop', e => {
+  e.preventDefault();
+  $('genericDrop').classList.remove('over');
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  genericAttach(f);
+});
+/* Clipboard paste anywhere in the tab follows the same upload path. */
+document.addEventListener('paste', e => {
+  if (!$('tabGeneric').classList.contains('active')) return;
+  const items = (e.clipboardData && e.clipboardData.items) || [];
+  for (const it of items){
+    if (it.kind === 'file' && /^image\//.test(it.type || '')){
+      const f = it.getAsFile();
+      if (f){ e.preventDefault(); genericAttach(f); return; }
+    }
+  }
+});
+
+/* --- run ----------------------------------------------------------------- */
+async function genericRun(){
+  if (G.busy) return;
+  // Read the raw textarea value: no trim, no normalization — the server gets
+  // exactly these bytes. Only the emptiness CHECK ignores whitespace.
+  const prompt = $('genericPrompt').value;
+  if (!prompt.trim()){ toast('Enter a prompt first', {error: true}); $('genericPrompt').focus(); return; }
+  const provider = $('genericProvider').value;
+  const model = $('genericModel').value;
+  if (!provider || !model){ toast('Pick a provider and model', {error: true}); return; }
+  const prov = genericProvider();
+  if (prov && !prov.available){ toast(prov.label + ' has no API key configured', {error: true}); return; }
+  const body = {prompt, provider, model, aspect: $('genericAspect').value,
+                source_file: G.sourceFile || null};
+  const mode = genericHasSource() ? 'Edit' : 'Generate';
+  const label = (prov ? prov.label : provider) + ' · ' + model;
+  G.busy = true;
+  updateGenericMode();
+  const end = startJob(mode + ': ' + label);
+  try {
+    const d = await api('api/generic/generate', body);
+    toast(mode + ' complete in ' + (d.elapsed || 0) + 's');
+    await fetchGenericGallery();
+  } catch (e){ toast(e.message, {error: true}); }
+  finally {
+    end();
+    G.busy = false;
+    updateGenericMode();
+  }
+}
+
+/* --- gallery -------------------------------------------------------------- */
+function genericCard(it){
+  const provLabel = (G.providers.find(p => p.id === it.provider) || {}).label || it.provider || '?';
+  const dims = (it.width && it.height) ? it.width + '×' + it.height + ' · ' : '';
+  const when = String(it.created_at || '').replace('T', ' ');
+  return '<div class="gen-card" data-gfile="' + escA(it.file) + '">' +
+    '<div class="gc-media" data-gact="view" data-gurl="' + escA(it.url) + '">' +
+      '<img loading="lazy" src="' + escA(it.thumb_url) + '" alt="" onerror="this.remove()">' +
+      '<div class="gc-ov"><span class="pill">' + esc(provLabel) + ' · ' + esc(it.model || '') + '</span>' +
+      '<span class="pill">' + esc(it.mode || 'generate') + '</span></div>' +
+    '</div>' +
+    '<div class="gc-body">' +
+      '<div class="gc-prompt" data-gact="copy" title="Click to copy the prompt">' + esc(it.prompt || '') + '</div>' +
+      '<div class="gc-meta">' + esc(dims + when) + (it.elapsed ? ' · ' + esc(it.elapsed) + 's' : '') + '</div>' +
+    '</div>' +
+    '<div class="gc-acts">' +
+      '<button data-gact="useSource" title="Use this image as the edit source">⤴ Use as source</button>' +
+      '<button data-gact="download" title="Download the full-size image">⤓ Download</button>' +
+      '<button class="del" data-gact="delete" title="Delete this image">× Delete</button>' +
+    '</div>' +
+  '</div>';
+}
+function renderGenericGallery(){
+  const box = $('genericGallery');
+  $('genericCount').textContent = G.items.length || '';
+  if (!G.items.length){
+    box.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><div class="big">Nothing generated yet</div>' +
+      'Type a prompt and hit Generate, or attach an image to edit one. Prompts are sent to the provider exactly as written.</div>';
+    return;
+  }
+  box.innerHTML = G.items.map(genericCard).join('');
+}
+async function fetchGenericGallery(){
+  try {
+    const d = await api('api/generic/list');
+    G.items = d.items || [];
+  } catch (e){ toast(e.message, {error: true}); }
+  renderGenericGallery();
+}
+$('genericGallery').addEventListener('click', async e => {
+  const el = e.target.closest('[data-gact]');
+  if (!el) return;
+  const card = el.closest('[data-gfile]');
+  const file = card ? card.getAttribute('data-gfile') : '';
+  const item = G.items.find(i => i.file === file);
+  const act = el.getAttribute('data-gact');
+  try {
+    if (act === 'view'){
+      openImageModal(el.getAttribute('data-gurl'));
+    } else if (act === 'copy'){
+      const text = item ? (item.prompt || '') : '';
+      if (navigator.clipboard && navigator.clipboard.writeText){
+        await navigator.clipboard.writeText(text);
+        toast('Prompt copied');
+      } else { toast('Clipboard unavailable — select the text manually', {error: true}); }
+    } else if (act === 'useSource'){
+      if (!item) return;
+      G.sourceFile = item.file;
+      G.sourceName = item.file;
+      $('genericDropThumb').src = item.thumb_url;
+      $('genericDropName').textContent = item.file;
+      $('genericDropIdle').style.display = 'none';
+      $('genericDropFile').style.display = 'flex';
+      renderGenericModels();
+      $('genericPrompt').focus();
+      toast('Using ' + item.file + ' as the edit source');
+    } else if (act === 'download'){
+      if (!item) return;
+      const a = document.createElement('a');
+      a.href = item.url; a.download = item.file;
+      document.body.appendChild(a); a.click(); a.remove();
+    } else if (act === 'delete'){
+      if (!await confirmDlg('Delete ' + file + '? This removes the image file and its gallery entry.', 'Delete')) return;
+      await api('api/generic/delete', {file});
+      if (G.sourceFile === file) genericClearSource();
+      toast('Deleted ' + file);
+      await fetchGenericGallery();
+    }
+  } catch (err){ toast(err.message, {error: true}); }
+});
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-gact]');
+  if (!el || e.target.closest('#genericGallery')) return;   // gallery has its own handler
+  const act = el.getAttribute('data-gact');
+  if (act === 'run') genericRun();
+  else if (act === 'clearSource') genericClearSource();
+});
+$('genericProvider').addEventListener('change', renderGenericModels);
+$('genericModel').addEventListener('change', updateGenericMode);
+
 /* ============ Init ============ */
 initShotView();
 initTheme();
 refreshAll();
+// The Generic tab is independent of the project data, so it loads on its own
+// rather than riding refreshAll()/refreshData().
+fetchGenericProviders();
+fetchGenericGallery();
 
 </script>
 </body>
