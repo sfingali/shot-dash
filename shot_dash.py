@@ -474,7 +474,12 @@ def generic_aspect_custom(provider, model_id):
 
 def _as_whole_number(value, field):
     if isinstance(value, str) and value.strip().isdecimal():
-        return int(value.strip())
+        text = value.strip()
+        # int() refuses very long digit strings (Python's conversion limit)
+        # and no real side has more than six digits - both are 400, not 500.
+        if len(text) > 6:
+            raise ApiError("Custom %s is out of range" % field, 400)
+        return int(text)
     if isinstance(value, bool) or not isinstance(value, int):
         raise ApiError("Custom %s must be a whole number" % field, 400)
     return value
@@ -520,7 +525,7 @@ def generic_aspect_args(provider, model_id, aspect, custom=None):
     old client keeps behaving exactly as it did before this layer existed.
     """
     generic_model_spec(provider, model_id)
-    token = str(aspect or "").strip()
+    token = str(aspect or "").strip().lower()
     if token == "" or token in GENERIC_ASPECTS:
         return generic_size_args(provider, model_id, token or "landscape")
     if token == "auto":
@@ -2950,9 +2955,12 @@ def generic_openai_call(prompt, model_id, aspect, key, source_bytes=None,
     # Edit: gpt-image-2 accepts an image with no mask. Only if the API
     # rejects the maskless request do we retry with an all-white mask.
     def _edit(mask=None):
+        # "auto" carries no size key (the aspect layer returns {}), and the
+        # edits endpoint takes the documented "auto" token — payload["size"]
+        # here used to be a KeyError (HTTP 500) for every auto edit.
         fields = [("model", payload["model"]), ("prompt", payload["prompt"]),
-                  ("size", payload["size"]), ("quality", payload["quality"]),
-                  ("n", str(payload["n"]))]
+                  ("size", payload.get("size") or "auto"),
+                  ("quality", payload["quality"]), ("n", str(payload["n"]))]
         files = [("image", "source.png", "image/png", source_bytes)]
         if mask is not None:
             files.append(("mask", "mask.png", "image/png", mask))
@@ -3185,6 +3193,7 @@ def save_generic_index(items):
 GENERIC_PROMPTS_PATH = os.path.join(GENERIC_DIR, "generic_prompts.json")
 GENERIC_MAX_ADDITION = 4000
 GENERIC_MAX_TEMPLATE_NAME = 60
+GENERIC_MAX_TEMPLATES = 50
 GENERIC_PROMPT_FILL_MODEL = "gpt-4o-mini"
 GENERIC_PROMPT_FILL_SYSTEM = (
     "You write fragments for image-generation prompts. Reply with ONLY the "
@@ -3259,6 +3268,11 @@ def generic_prompt_fill(instruction):
     key = get_openai_key()
     if not key:
         raise ApiError("OpenAI key not found - set OPENAI_API_KEY", 500)
+    if not isinstance(instruction, str) or not instruction.strip():
+        raise ApiError("Describe what the addition should say", 400)
+    if len(instruction) > GENERIC_MAX_ADDITION:
+        raise ApiError("Instructions are limited to %d characters"
+                       % GENERIC_MAX_ADDITION, 400)
     resp = _generic_http_json(
         "https://api.openai.com/v1/chat/completions",
         data=json.dumps(build_prompt_fill_body(instruction)).encode(),
@@ -3269,7 +3283,12 @@ def generic_prompt_fill(instruction):
         text = resp["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
         raise ApiError("Unexpected response from the drafting model", 502)
-    return str(text).strip()
+    if not isinstance(text, str) or not text.strip():
+        raise ApiError("The drafting model returned nothing usable", 502)
+    out = text.strip()
+    if len(out) > GENERIC_MAX_ADDITION:
+        raise ApiError("The drafting model returned too much text", 502)
+    return out
 
 
 def append_generic_index(entry):
@@ -3787,7 +3806,7 @@ def start_job_worker(job_id, req_ctx):
 THROTTLED_ROUTES = {"/api/generate", "/api/edit", "/api/generate_ref",
                     "/api/ref_edit", "/api/mass_regen", "/api/describe_ref",
                     "/api/ref_variations", "/api/generate_from_hero",
-                    "/api/generic/generate"}
+                    "/api/generic/generate", "/api/generic/prompt-fill"}
 _GEN_SEMS = {}
 _GEN_SEMS_LOCK = threading.Lock()
 
@@ -3916,7 +3935,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         try:
             data = json.loads(raw)
-        except json.JSONDecodeError:
+        except ValueError:   # JSONDecodeError and the int-literal limit
             raise ApiError("Invalid JSON")
         if not isinstance(data, dict):
             raise ApiError("Expected a JSON object")
@@ -5059,7 +5078,7 @@ class Handler(BaseHTTPRequestHandler):
         # Aspect is a legacy name, a per-model token from
         # /api/generic/providers, or "custom" with explicit dimensions.
         # generic_aspect_args() is the only thing that turns it into args.
-        aspect = str(data.get("aspect") or "landscape").strip()
+        aspect = str(data.get("aspect") or "landscape").strip().lower()
         size_args = generic_aspect_args(provider, model_id, aspect,
                                         data.get("custom"))
         # Recurring additions: two user-supplied strings joined by one space.
@@ -5209,6 +5228,9 @@ class Handler(BaseHTTPRequestHandler):
                            % GENERIC_MAX_ADDITION, 400)
         with GENERIC_LOCK:
             state = load_generic_prompts()
+            if len(state["templates"]) >= GENERIC_MAX_TEMPLATES:
+                raise ApiError("Too many templates (max %d) - delete one first"
+                               % GENERIC_MAX_TEMPLATES, 400)
             template = {"id": uuid.uuid4().hex[:12], "name": name,
                         "text": text,
                         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S")}

@@ -5,6 +5,7 @@ from ``if __name__ == "__main__"``, so importing the module never binds a
 socket.
 """
 
+import base64
 import csv
 import json
 import threading
@@ -1881,6 +1882,11 @@ def test_aspect_options_cover_every_registered_model():
                 args = shot_dash.generic_aspect_args(pid, model["id"],
                                                      option["value"])
                 assert isinstance(args, dict)
+                # Only "auto" may legitimately resolve to no explicit args.
+                if option["value"] != "auto":
+                    assert args, (pid, model["id"], option["value"])
+            values = [o["value"] for o in options]
+            assert len(values) == len(set(values)), (pid, model["id"])
 
 
 def test_aspect_options_bfl_klein_shows_pixels():
@@ -2014,16 +2020,21 @@ def test_aspect_args_custom_ratio_kontext():
 
 
 def test_aspect_args_custom_rejected_where_enum_only():
+    # Every enum-only model must 400 on each custom shape, never silently
+    # fall back to a default. (bfl flux-2-klein-4b DOES take custom w/h and
+    # is asserted positively below.)
     for pid, model in (("fal", "fal-ai/flux-2/klein/9b"),
                        ("fal", "fal-ai/nano-banana-pro"),
-                       ("openai", "gpt-image-1"),
-                       ("bfl", "flux-2-klein-4b")):
-        pass  # bfl klein does accept custom; covered separately
-    assert _api_error(shot_dash.generic_aspect_args, "fal",
-                      "fal-ai/nano-banana-pro", "custom",
-                      {"width": 1024, "height": 1024}).status == 400
-    assert _api_error(shot_dash.generic_aspect_args, "openai", "gpt-image-1",
-                      "custom", {"width": 1024, "height": 1024}).status == 400
+                       ("openai", "gpt-image-1")):
+        for custom in ({"width": 1024, "height": 1024},
+                       {"ratio": "16:9"},
+                       {"ratio": "garbage"},
+                       None):
+            assert _api_error(shot_dash.generic_aspect_args, pid, model,
+                              "custom", custom).status == 400
+    assert shot_dash.generic_aspect_args(
+        "bfl", "flux-2-klein-4b", "custom",
+        {"width": 1024, "height": 768}) == {"width": 1024, "height": 768}
 
 
 def test_aspect_args_rejects_unsupported_and_unknown_tokens():
@@ -2253,3 +2264,98 @@ def test_generate_addition_validation(isolated_generic, monkeypatch):
     ).status == 400
     assert _api_error(shot_dash.Handler.api_generic_generate, stub,
                       dict(base, addition_position="sideways")).status == 400
+
+
+# --- dsh minimal-mode review (deepseek-v4.1-flash) regression tests, 2c3cb34
+
+
+def test_openai_edit_auto_sends_documented_auto_size(monkeypatch):
+    """BLOCKER regression: aspect "auto" carries no size key, and the edits
+    multipart builder used payload["size"] -> KeyError -> HTTP 500. The fix
+    sends the documented "auto" token instead of omitting the field."""
+    captured = {}
+
+    def fake_http(url, data=None, headers=None, timeout=None):
+        captured["url"] = url
+        captured["body"] = data
+        return {"data": [{"b64_json": base64.b64encode(_png(16, 9)).decode()}]}
+
+    monkeypatch.setattr(shot_dash, "_generic_http_json", fake_http)
+    out = shot_dash.generic_openai_call(
+        "a prompt", "gpt-image-2", "auto", "test-key",
+        source_bytes=_png(16, 9), quality="low", count=1, size_args={})
+    body = captured["body"]
+    assert captured["url"].endswith("/images/edits")
+    assert b'name="size"' in body
+    assert b'\r\n\r\nauto\r\n' in body
+    assert b'name="prompt"' in body
+    assert out and isinstance(out, list)
+
+
+def test_openai_edit_with_explicit_size_still_sends_it(monkeypatch):
+    captured = {}
+
+    def fake_http(url, data=None, headers=None, timeout=None):
+        captured["body"] = data
+        return {"data": [{"b64_json": base64.b64encode(_png(16, 9)).decode()}]}
+
+    monkeypatch.setattr(shot_dash, "_generic_http_json", fake_http)
+    shot_dash.generic_openai_call(
+        "a prompt", "gpt-image-2", "16:9", "test-key",
+        source_bytes=_png(16, 9), quality="low", count=1,
+        size_args=shot_dash.generic_aspect_args("openai", "gpt-image-2", "16:9"))
+    assert b'name="size"' in captured["body"]
+    assert b"1280x720" in captured["body"]
+
+
+def test_custom_size_absurd_numbers_are_400_not_500():
+    # int() on a 5000-digit string raises ValueError (CPython digit limit).
+    assert _api_error(shot_dash.generic_aspect_args, "bfl", "flux-2-klein-4b",
+                      "custom", {"width": "9" * 5000,
+                                 "height": 1024}).status == 400
+    assert _api_error(shot_dash.generic_aspect_args, "bfl", "flux-2-klein-4b",
+                      "custom", {"width": 10 ** 30,
+                                 "height": 1024}).status == 400
+
+
+def test_legacy_aspect_names_are_case_insensitive():
+    base = shot_dash.generic_aspect_args("openai", "gpt-image-2", "landscape")
+    for token in ("Landscape", "LANDSCAPE", " square ", "Portrait", "AUTO"):
+        assert isinstance(
+            shot_dash.generic_aspect_args("openai", "gpt-image-2", token), dict)
+    assert shot_dash.generic_aspect_args(
+        "openai", "gpt-image-2", "Landscape") == base
+
+
+def test_generic_templates_are_capped(tmp_path, monkeypatch):
+    _prompts_path(tmp_path, monkeypatch)
+    stub = _JsonStub()
+    for i in range(shot_dash.GENERIC_MAX_TEMPLATES):
+        shot_dash.Handler.api_generic_templates(
+            stub, {"name": "t%d" % i, "text": "x"})
+    assert len(stub.payload["templates"]) == shot_dash.GENERIC_MAX_TEMPLATES
+    assert _api_error(shot_dash.Handler.api_generic_templates, stub,
+                      {"name": "one too many", "text": "x"}).status == 400
+    # Deleting one frees a slot again.
+    shot_dash.Handler.api_generic_template_delete(
+        stub, {"id": stub.payload["templates"][0]["id"]})
+    shot_dash.Handler.api_generic_templates(
+        stub, {"name": "fits again", "text": "x"})
+    assert len(stub.payload["templates"]) == shot_dash.GENERIC_MAX_TEMPLATES
+
+
+def test_prompt_fill_rejects_empty_instruction(monkeypatch):
+    monkeypatch.setattr(shot_dash, "get_openai_key", lambda: "k")
+    for bad in ("", "   ", None, 7):
+        assert _api_error(shot_dash.generic_prompt_fill, bad).status == 400
+
+
+def test_prompt_fill_rejects_null_and_overlong_output(monkeypatch):
+    monkeypatch.setattr(shot_dash, "get_openai_key", lambda: "k")
+    too_long = "x" * (shot_dash.GENERIC_MAX_ADDITION + 1)
+    for content in (None, "", "   ", too_long):
+        monkeypatch.setattr(
+            shot_dash, "_generic_http_json",
+            lambda *a, _c=content, **k: {"choices": [{"message":
+                                                      {"content": _c}}]})
+        assert _api_error(shot_dash.generic_prompt_fill, "grain").status == 502

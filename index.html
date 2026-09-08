@@ -5369,7 +5369,10 @@ document.addEventListener('click', e => {
   else if (act === 'clearSource') genericClearSource();
 });
 $('genericProvider').addEventListener('change', renderGenericModels);
-$('genericModel').addEventListener('change', updateGenericMode);
+$('genericModel').addEventListener('change', () => {
+  renderGenericAspects();   /* the ratio menu is per-model - must follow it */
+  updateGenericMode();
+});
 $('genericImages').addEventListener('change', renderGenericImages);
 
 /* ============ Init ============ */
