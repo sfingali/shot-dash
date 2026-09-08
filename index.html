@@ -713,6 +713,14 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
               <option value="portrait">Portrait</option>
             </select>
           </div>
+          <div class="gen-field">
+            <label for="genericQuality">Quality</label>
+            <select id="genericQuality" class="select"></select>
+          </div>
+          <div class="gen-field">
+            <label for="genericImages">Images</label>
+            <select id="genericImages" class="select"></select>
+          </div>
           <div class="gen-go">
             <span class="pill gen-mode" id="genericMode">Generate</span>
             <button class="btn btn-accent" id="genericRunBtn" data-gact="run">&#9889; Generate</button>
@@ -4817,9 +4825,14 @@ function refreshShots(){
    every interaction is delegated off data-* attributes. */
 const GENERIC_MAX_EDGE = 2048;        // longest edge of an uploaded source
 const GENERIC_PNG_LIMIT = 6 * 1024 * 1024;   // over this, re-encode as JPEG
-const G = {providers: [], items: [], sourceFile: '', sourceName: '', busy: false};
+const GENERIC_QUALITY_LABELS = {auto: 'Auto', low: 'Low', medium: 'Medium', high: 'High'};
+const G = {providers: [], items: [], sourceFile: '', sourceName: '', busy: false, maxImages: 4};
 
 function genericProvider(){ return G.providers.find(p => p.id === $('genericProvider').value) || null; }
+function genericModelSpec(){
+  const prov = genericProvider();
+  return prov ? ((prov.models || []).find(m => m.id === $('genericModel').value) || null) : null;
+}
 function genericHasSource(){ return !!G.sourceFile; }
 function genericModelsFor(prov){
   if (!prov) return [];
@@ -4850,7 +4863,47 @@ function renderGenericModels(){
   else if (models.length) sel.value = models[0].id;
   updateGenericMode();
 }
+/* Quality and Images are per-model: only some models expose a quality knob,
+   and only some can return more than one image per request. Both are plain
+   request parameters — nothing here writes words into the prompt. */
+function renderGenericQuality(){
+  const sel = $('genericQuality');
+  const cur = sel.value;
+  const opts = (genericModelSpec() || {}).quality_options || [];
+  if (!opts.length){
+    sel.innerHTML = '<option value="" disabled selected>Fixed</option>';
+    sel.disabled = true;
+    sel.title = 'This model has no quality setting';
+    return;
+  }
+  sel.innerHTML = opts.map(q =>
+    '<option value="' + escA(q) + '">' + esc(GENERIC_QUALITY_LABELS[q] || q) + '</option>').join('');
+  sel.disabled = false;
+  sel.title = '';
+  if (opts.indexOf(cur) >= 0) sel.value = cur;
+  else if (opts.indexOf('medium') >= 0) sel.value = 'medium';
+}
+function renderGenericImages(){
+  const sel = $('genericImages');
+  const cur = sel.value;
+  const spec = genericModelSpec() || {};
+  const max = spec.max_images || G.maxImages || 4;
+  let html = '';
+  for (let i = 1; i <= max; i++) html += '<option value="' + i + '">' + i + '</option>';
+  sel.innerHTML = html;
+  // Default to ONE image: a bare click must never silently cost 4 provider
+  // calls. The count is opt-in, and the last valid choice is kept on re-render.
+  sel.value = (cur && +cur >= 1 && +cur <= max) ? cur : '1';
+  // Never disabled — the server just loops for these models, it only costs
+  // one provider call per image.
+  // Warn only when the count actually costs extra provider calls.
+  const n = +sel.value || 1;
+  sel.title = (spec.native_batch === false && n > 1)
+    ? n + ' separate calls — this model has no batch parameter' : '';
+}
 function updateGenericMode(){
+  renderGenericQuality();
+  renderGenericImages();
   const edit = genericHasSource();
   const badge = $('genericMode');
   badge.textContent = edit ? 'Edit' : 'Generate';
@@ -4865,6 +4918,7 @@ async function fetchGenericProviders(){
   try {
     const d = await api('api/generic/providers');
     G.providers = d.providers || [];
+    G.maxImages = d.max_images || 4;
   } catch (e){ G.providers = []; toast(e.message, {error: true}); }
   renderGenericProviders();
 }
@@ -4969,6 +5023,8 @@ async function genericRun(){
   const prov = genericProvider();
   if (prov && !prov.available){ toast(prov.label + ' has no API key configured', {error: true}); return; }
   const body = {prompt, provider, model, aspect: $('genericAspect').value,
+                quality: $('genericQuality').value || 'medium',
+                count: parseInt($('genericImages').value, 10) || 1,
                 source_file: G.sourceFile || null};
   const mode = genericHasSource() ? 'Edit' : 'Generate';
   const label = (prov ? prov.label : provider) + ' · ' + model;
@@ -4977,7 +5033,11 @@ async function genericRun(){
   const end = startJob(mode + ': ' + label);
   try {
     const d = await api('api/generic/generate', body);
-    toast(mode + ' complete in ' + (d.elapsed || 0) + 's');
+    const n = d.count || (d.items ? d.items.length : 1);
+    toast(n > 1 ? (n + ' images in ' + (d.elapsed || 0) + 's')
+                : (mode + ' complete in ' + (d.elapsed || 0) + 's'));
+    // A partial batch still succeeded: report what failed without losing it.
+    if (d.errors && d.errors.length) toast(d.errors.length + ' failed — ' + d.errors[0], {error: true});
     await fetchGenericGallery();
   } catch (e){ toast(e.message, {error: true}); }
   finally {
@@ -4991,6 +5051,7 @@ async function genericRun(){
 function genericCard(it){
   const provLabel = (G.providers.find(p => p.id === it.provider) || {}).label || it.provider || '?';
   const dims = (it.width && it.height) ? it.width + '×' + it.height + ' · ' : '';
+  const qual = it.quality ? it.quality + ' · ' : '';
   const when = String(it.created_at || '').replace('T', ' ');
   return '<div class="gen-card" data-gfile="' + escA(it.file) + '">' +
     '<div class="gc-media" data-gact="view" data-gurl="' + escA(it.url) + '">' +
@@ -5000,7 +5061,7 @@ function genericCard(it){
     '</div>' +
     '<div class="gc-body">' +
       '<div class="gc-prompt" data-gact="copy" title="Click to copy the prompt">' + esc(it.prompt || '') + '</div>' +
-      '<div class="gc-meta">' + esc(dims + when) + (it.elapsed ? ' · ' + esc(it.elapsed) + 's' : '') + '</div>' +
+      '<div class="gc-meta">' + esc(qual + dims + when) + (it.elapsed ? ' · ' + esc(it.elapsed) + 's' : '') + '</div>' +
     '</div>' +
     '<div class="gc-acts">' +
       '<button data-gact="useSource" title="Use this image as the edit source">⤴ Use as source</button>' +
@@ -5076,6 +5137,7 @@ document.addEventListener('click', e => {
 });
 $('genericProvider').addEventListener('change', renderGenericModels);
 $('genericModel').addEventListener('change', updateGenericMode);
+$('genericImages').addEventListener('change', renderGenericImages);
 
 /* ============ Init ============ */
 initShotView();

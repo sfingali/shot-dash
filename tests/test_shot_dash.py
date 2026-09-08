@@ -1404,6 +1404,384 @@ def test_generic_model_spec_lookup_and_edit_mode_rejection():
     assert "edit" in str(excinfo.value).lower()
 
 
+# ---------------------------------------------------------------------------
+# Generic quality + batch count
+#
+# Both are ordinary request parameters. The invariant under test is that they
+# reach the provider as parameters and NEVER as words folded into the prompt,
+# and that a model with no such parameter gets no invented substitute.
+# ---------------------------------------------------------------------------
+
+# (provider, model) -> quality values the UI may offer. Spelled out per model
+# so a change to the capability matrix has to be made deliberately here.
+_ALL_QUALITIES = ["auto", "low", "medium", "high"]
+GENERIC_QUALITY_EXPECTED = {
+    ("openai", "gpt-image-2"): _ALL_QUALITIES,
+    ("openai", "gpt-image-1"): _ALL_QUALITIES,
+    ("bfl", "flux-2-klein-4b"): [],
+    ("bfl", "flux-2-klein-9b"): [],
+    ("bfl", "flux-2-flex"): _ALL_QUALITIES,
+    ("bfl", "flux-2-pro"): [],
+    ("bfl", "flux-2-max"): [],
+    ("bfl", "flux-kontext-pro"): [],
+    ("bfl", "flux-kontext-max"): [],
+    ("bfl", "flux-pro-1.1"): [],
+    ("bfl", "flux-pro-1.1-ultra"): [],
+    ("fal", "fal-ai/flux-2/klein/9b"): _ALL_QUALITIES,
+    ("fal", "fal-ai/flux-2-pro"): [],
+    ("fal", "fal-ai/nano-banana-pro"): _ALL_QUALITIES,
+    ("fal", "fal-ai/gpt-image-2"): _ALL_QUALITIES,
+}
+
+# (provider, model) -> native batch parameter name, or None.
+GENERIC_COUNT_ARG_EXPECTED = {
+    ("openai", "gpt-image-2"): "n",
+    ("openai", "gpt-image-1"): "n",
+    ("bfl", "flux-2-klein-4b"): None,
+    ("bfl", "flux-2-klein-9b"): None,
+    ("bfl", "flux-2-flex"): None,
+    ("bfl", "flux-2-pro"): None,
+    ("bfl", "flux-2-max"): None,
+    ("bfl", "flux-kontext-pro"): None,
+    ("bfl", "flux-kontext-max"): None,
+    ("bfl", "flux-pro-1.1"): None,
+    ("bfl", "flux-pro-1.1-ultra"): None,
+    ("fal", "fal-ai/flux-2/klein/9b"): "num_images",
+    ("fal", "fal-ai/flux-2-pro"): None,
+    ("fal", "fal-ai/nano-banana-pro"): "num_images",
+    ("fal", "fal-ai/gpt-image-2"): "num_images",
+}
+
+
+def _png(width=16, height=9, tail=b""):
+    """Smallest byte string _png_dimensions() will read as a sized PNG."""
+    return (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR"
+            + width.to_bytes(4, "big") + height.to_bytes(4, "big") + tail)
+
+
+@pytest.fixture
+def isolated_generic(tmp_path, monkeypatch):
+    """Point the whole Generic tree (images, sources, index) at a temp dir."""
+    root = tmp_path / "generic"
+    images = root / "images"
+    sources = root / "sources"
+    images.mkdir(parents=True)
+    sources.mkdir(parents=True)
+    monkeypatch.setattr(shot_dash, "GENERIC_DIR", str(root))
+    monkeypatch.setattr(shot_dash, "GENERIC_IMAGES_DIR", str(images))
+    monkeypatch.setattr(shot_dash, "GENERIC_SOURCES_DIR", str(sources))
+    monkeypatch.setattr(shot_dash, "GENERIC_INDEX_PATH",
+                        str(root / "generic_index.json"))
+    return images
+
+
+def test_generic_quality_options_matrix():
+    # Exhaustive: the registry and the quality matrix must not drift apart.
+    registry_pairs = {
+        (pid, m["id"])
+        for pid, spec in shot_dash.GENERIC_PROVIDERS.items()
+        for m in spec["models"]
+    }
+    assert registry_pairs == set(GENERIC_QUALITY_EXPECTED)
+
+    for (provider, model_id), want in GENERIC_QUALITY_EXPECTED.items():
+        got = shot_dash.generic_quality_options(provider, model_id)
+        assert got == want, (provider, model_id, got, want)
+
+    with pytest.raises(shot_dash.ApiError):
+        shot_dash.generic_quality_options("nope", "gpt-image-2")
+    with pytest.raises(shot_dash.ApiError):
+        shot_dash.generic_quality_options("bfl", "not-a-model")
+
+
+def test_generic_quality_args_per_model_mapping():
+    q = shot_dash.generic_quality_args
+
+    # OpenAI takes a native enum, "auto" included.
+    for quality in _ALL_QUALITIES:
+        assert q("openai", "gpt-image-2", quality) == {"quality": quality}
+        assert q("openai", "gpt-image-1", quality) == {"quality": quality}
+    # So does FAL's gpt-image-2 wrapper.
+    for quality in _ALL_QUALITIES:
+        assert q("fal", "fal-ai/gpt-image-2", quality) == {"quality": quality}
+
+    # flux-2-flex maps quality onto its step count.
+    assert q("bfl", "flux-2-flex", "low") == {"steps": 20}
+    assert q("bfl", "flux-2-flex", "medium") == {"steps": 35}
+    assert q("bfl", "flux-2-flex", "high") == {"steps": 50}
+
+    # FAL klein 9b: inference steps, clamped to the schema's 4..8 window.
+    assert q("fal", "fal-ai/flux-2/klein/9b", "low") == \
+        {"num_inference_steps": 4}
+    assert q("fal", "fal-ai/flux-2/klein/9b", "medium") == \
+        {"num_inference_steps": 6}
+    assert q("fal", "fal-ai/flux-2/klein/9b", "high") == \
+        {"num_inference_steps": 8}
+
+    # Nano Banana Pro: output resolution.
+    assert q("fal", "fal-ai/nano-banana-pro", "low") == {"resolution": "1K"}
+    assert q("fal", "fal-ai/nano-banana-pro", "medium") == {"resolution": "2K"}
+    assert q("fal", "fal-ai/nano-banana-pro", "high") == {"resolution": "4K"}
+
+    # Where the knob is a stand-in with no "auto" value, auto omits it and
+    # the provider's own default applies.
+    for provider, model_id in (("bfl", "flux-2-flex"),
+                               ("fal", "fal-ai/flux-2/klein/9b"),
+                               ("fal", "fal-ai/nano-banana-pro")):
+        assert q(provider, model_id, "auto") == {}
+
+    # Fixed-quality models get NO substitute parameter at any level.
+    for provider, model_id in (("bfl", "flux-2-pro"), ("bfl", "flux-2-max"),
+                               ("bfl", "flux-2-klein-4b"),
+                               ("bfl", "flux-2-klein-9b"),
+                               ("bfl", "flux-kontext-pro"),
+                               ("bfl", "flux-kontext-max"),
+                               ("bfl", "flux-pro-1.1"),
+                               ("bfl", "flux-pro-1.1-ultra"),
+                               ("fal", "fal-ai/flux-2-pro")):
+        for quality in _ALL_QUALITIES:
+            assert q(provider, model_id, quality) == {}, (provider, model_id)
+
+    for bad in ("ultra", "HIGH", "", None, 3):
+        with pytest.raises(shot_dash.ApiError):
+            q("openai", "gpt-image-2", bad)
+    with pytest.raises(shot_dash.ApiError):
+        q("fal", "fal-ai/does-not-exist", "high")
+
+
+def test_generic_count_arg_and_native_batch_matrix():
+    registry_pairs = {
+        (pid, m["id"])
+        for pid, spec in shot_dash.GENERIC_PROVIDERS.items()
+        for m in spec["models"]
+    }
+    assert registry_pairs == set(GENERIC_COUNT_ARG_EXPECTED)
+
+    for (provider, model_id), want in GENERIC_COUNT_ARG_EXPECTED.items():
+        assert shot_dash.generic_count_arg(provider, model_id) == want, \
+            (provider, model_id)
+        assert shot_dash.generic_native_batch(provider, model_id) is \
+            (want is not None), (provider, model_id)
+
+    with pytest.raises(shot_dash.ApiError):
+        shot_dash.generic_count_arg("nope", "gpt-image-2")
+
+
+def test_generic_parse_quality_and_count():
+    assert shot_dash.generic_parse_quality(None) == \
+        shot_dash.GENERIC_DEFAULT_QUALITY
+    assert shot_dash.generic_parse_quality("") == \
+        shot_dash.GENERIC_DEFAULT_QUALITY
+    assert shot_dash.generic_parse_quality("  HIGH ") == "high"
+    for bad in ("ultra", "medium-ish", "0"):
+        with pytest.raises(shot_dash.ApiError):
+            shot_dash.generic_parse_quality(bad)
+
+    assert shot_dash.generic_parse_count(None) == 1
+    assert shot_dash.generic_parse_count("") == 1
+    assert shot_dash.generic_parse_count("2") == 2
+    assert shot_dash.generic_parse_count(4) == 4
+    # A bool is an int in Python and a float is not a batch size — both are
+    # rejected rather than silently read as 1 or truncated.
+    for bad in (0, 5, -1, "x", True, False, 2.5, [2]):
+        with pytest.raises(shot_dash.ApiError):
+            shot_dash.generic_parse_count(bad)
+
+
+@pytest.mark.parametrize("prompt", GENERIC_PROMPT_SAMPLES)
+def test_generic_quality_and_count_never_touch_the_prompt(prompt):
+    # Quality and count are request parameters: with both set to non-default
+    # values the prompt must still be the same bytes.
+    bodies = [
+        shot_dash.build_openai_generic_payload(
+            prompt, "gpt-image-2", "square", "high", 4),
+        shot_dash.build_bfl_generic_payload(
+            prompt, "flux-2-flex", "square", None, "low", 4),
+        shot_dash.build_fal_generic_payload(
+            prompt, "fal-ai/nano-banana-pro", "square", None, "high", 3),
+        shot_dash.build_fal_generic_payload(
+            prompt, "fal-ai/flux-2/klein/9b", "portrait", None, "auto", 2),
+    ]
+    for body in bodies:
+        assert body["prompt"] == prompt
+        assert body["prompt"].encode("utf-8") == prompt.encode("utf-8")
+        assert json.loads(json.dumps(body))["prompt"] == prompt
+        for k, v in body.items():
+            if k == "prompt" or not isinstance(v, str):
+                continue
+            assert prompt not in v or prompt.strip() == "", (k, v)
+
+
+def test_generic_payloads_carry_quality_and_count_parameters():
+    prompt = "a lighthouse"
+
+    oa = shot_dash.build_openai_generic_payload(
+        prompt, "gpt-image-2", "square", "high", 3)
+    assert oa == {"model": "gpt-image-2", "prompt": prompt, "quality": "high",
+                  "n": 3, "size": "1024x1024"}
+
+    # FAL klein 9b batches natively and maps quality onto inference steps.
+    klein = shot_dash.build_fal_generic_payload(
+        prompt, "fal-ai/flux-2/klein/9b", "square", None, "high", 4)
+    assert klein["num_images"] == 4
+    assert klein["num_inference_steps"] == 8
+
+    # FAL flux-2-pro has neither knob: quality adds nothing and the batch size
+    # stays at the single image the caller loop asks for.
+    pro = shot_dash.build_fal_generic_payload(
+        prompt, "fal-ai/flux-2-pro", "square", None, "high", 4)
+    assert "num_inference_steps" not in pro and "resolution" not in pro
+    assert "quality" not in pro
+    assert pro["num_images"] == 1
+
+    # BFL flex maps quality onto steps; no BFL model gets a count parameter.
+    flex = shot_dash.build_bfl_generic_payload(
+        prompt, "flux-2-flex", "square", None, "medium", 4)
+    assert flex["steps"] == 35
+    assert "n" not in flex and "num_images" not in flex
+
+    klein_bfl = shot_dash.build_bfl_generic_payload(
+        prompt, "flux-2-klein-9b", "square", None, "high", 4)
+    assert "steps" not in klein_bfl and "quality" not in klein_bfl
+    assert "n" not in klein_bfl and "num_images" not in klein_bfl
+
+
+def test_generic_batch_writes_one_entry_per_image(isolated_generic,
+                                                  monkeypatch):
+    images_dir = isolated_generic
+    prompt = "  a café at dusk 🎬\nsecond line\n"
+    calls = []
+
+    # flux-2-pro has no batch parameter, so the driver must call the provider
+    # once per image rather than asking for three in one request.
+    def fake_call(provider, model_id, p, aspect, source_bytes=None,
+                  quality="medium", count=1):
+        calls.append((provider, model_id, p, aspect, quality, count))
+        return [_png(1536, 1024, b"take%d" % len(calls))]
+
+    monkeypatch.setattr(shot_dash, "generic_call_provider", fake_call)
+
+    stub = _JsonStub()
+    shot_dash.Handler.api_generic_generate(
+        stub, {"prompt": prompt, "provider": "bfl", "model": "flux-2-pro",
+               "aspect": "landscape", "quality": "high", "count": "3"})
+
+    assert len(calls) == 3
+    # The prompt is forwarded verbatim on every one of them.
+    assert all(c[2] == prompt for c in calls)
+
+    payload = stub.payload
+    assert payload["ok"] is True
+    assert payload["count"] == 3
+    assert payload["quality"] == "high"
+    assert payload["errors"] == []
+    assert len(payload["items"]) == 3
+    assert [i["batch_index"] for i in payload["items"]] == [0, 1, 2]
+    # Legacy single-image fields still describe the first image.
+    assert payload["file"] == payload["items"][0]["file"]
+    assert payload["url"] == payload["items"][0]["url"]
+    assert payload["thumb_url"] == payload["items"][0]["thumb_url"]
+    assert payload["prompt"] == prompt
+    assert payload["provider"] == "bfl" and payload["model"] == "flux-2-pro"
+    assert payload["mode"] == "generate"
+    assert payload["size_kb"] == 0
+
+    # Three distinct files actually on disk.
+    written = sorted(p.name for p in images_dir.iterdir())
+    assert len(written) == 3
+    assert {i["file"] for i in payload["items"]} == set(written)
+
+    entries = shot_dash.load_generic_index()
+    assert len(entries) == 3
+    assert len({e["batch_id"] for e in entries}) == 1
+    assert entries[0]["batch_id"] == payload["batch_id"]
+    assert sorted(e["batch_index"] for e in entries) == [0, 1, 2]
+    for e in entries:
+        assert e["prompt"] == prompt   # byte-identical in every entry
+        assert e["quality"] == "high"
+        assert e["batch_count"] == 3
+        assert (e["width"], e["height"]) == (1536, 1024)
+        assert e["mode"] == "generate" and e["source_file"] == ""
+        assert e["url"] == "api/generic/file/" + e["file"]
+        assert e["thumb_url"] == "api/thumb/generic/" + e["file"]
+
+
+def test_generic_batch_native_model_issues_one_request(isolated_generic,
+                                                       monkeypatch):
+    calls = []
+
+    def fake_call(provider, model_id, p, aspect, source_bytes=None,
+                  quality="medium", count=1):
+        calls.append(count)
+        return [_png(), _png(tail=b"b"), _png(tail=b"c")]
+
+    monkeypatch.setattr(shot_dash, "generic_call_provider", fake_call)
+
+    images, errors = shot_dash.generic_call_provider_batch(
+        "openai", "gpt-image-2", "x", "square", count=3)
+    assert calls == [3]        # one request carrying n=3
+    assert len(images) == 3 and errors == []
+
+
+def test_generic_batch_partial_failure_returns_successes_and_errors(
+    isolated_generic, monkeypatch
+):
+    attempts = []
+
+    def flaky(provider, model_id, p, aspect, source_bytes=None,
+              quality="medium", count=1):
+        attempts.append(p)
+        if len(attempts) == 2:
+            raise shot_dash.ApiError("BFL Error: moderation", 502)
+        return [_png(1024, 1024)]
+
+    monkeypatch.setattr(shot_dash, "generic_call_provider", flaky)
+
+    stub = _JsonStub()
+    shot_dash.Handler.api_generic_generate(
+        stub, {"prompt": "x", "provider": "bfl", "model": "flux-2-pro",
+               "aspect": "square", "count": 3})
+
+    payload = stub.payload
+    assert payload["ok"] is True
+    assert payload["count"] == 2
+    assert len(payload["items"]) == 2
+    assert len(payload["errors"]) == 1
+    assert "moderation" in payload["errors"][0]
+    assert len(shot_dash.load_generic_index()) == 2
+
+    # Total failure is still an error, not an empty success.
+    def always_fails(*a, **kw):
+        raise shot_dash.ApiError("BFL Error: broke", 502)
+
+    monkeypatch.setattr(shot_dash, "generic_call_provider", always_fails)
+    with pytest.raises(shot_dash.ApiError) as excinfo:
+        shot_dash.generic_call_provider_batch(
+            "bfl", "flux-2-pro", "x", "square", count=2)
+    assert "broke" in str(excinfo.value)
+
+
+def test_generic_providers_payload_exposes_quality_and_batch():
+    stub = _JsonStub()
+    shot_dash.Handler.api_generic_providers(stub)
+    payload = stub.payload
+
+    assert payload["qualities"] == list(shot_dash.GENERIC_QUALITIES)
+    assert payload["max_images"] == shot_dash.GENERIC_MAX_IMAGES
+
+    seen = {}
+    for prov in payload["providers"]:
+        for m in prov["models"]:
+            assert m["max_images"] == shot_dash.GENERIC_MAX_IMAGES
+            seen[(prov["id"], m["id"])] = (m["quality_options"],
+                                           m["native_batch"])
+
+    assert set(seen) == set(GENERIC_QUALITY_EXPECTED)
+    for pair, (options, native) in seen.items():
+        assert options == GENERIC_QUALITY_EXPECTED[pair], pair
+        assert native is (GENERIC_COUNT_ARG_EXPECTED[pair] is not None), pair
+
+
 def test_env_file_parsing_is_shared_by_openai_and_generic_keys(tmp_path,
                                                                monkeypatch):
     # One parser serves both the legacy OpenAI loader and the generic

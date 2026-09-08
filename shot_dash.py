@@ -197,6 +197,26 @@ GENERIC_PROVIDERS = {
 }
 
 GENERIC_ASPECTS = ("landscape", "square", "portrait")
+GENERIC_QUALITIES = ("auto", "low", "medium", "high")
+GENERIC_DEFAULT_QUALITY = "medium"
+GENERIC_MAX_IMAGES = 4
+
+# Per-provider quality arguments. Only a minority of models expose a quality
+# knob at all, and no two spell it the same way, so the mapping is spelled out
+# per model family against the live provider schemas. Where the knob is a
+# stand-in (step count, output resolution) "auto" omits it entirely so the
+# provider's own default applies — those parameters have no "auto" value.
+_BFL_STEP_QUALITY = {"low": 20, "medium": 35, "high": 50}
+_FAL_STEP_QUALITY = {"low": 4, "medium": 6, "high": 8}       # klein 9b: 4..8
+_FAL_RESOLUTION_QUALITY = {"low": "1K", "medium": "2K", "high": "4K"}
+_FAL_STEP_MODELS = {"fal-ai/flux-2/klein/9b"}
+# Models whose quality knob is a native auto/low/medium/high enum: the value
+# passes straight through, "auto" included.
+_FAL_ENUM_QUALITY_MODELS = {"fal-ai/gpt-image-2"}
+# Models that accept more than one image per request. Everything else has no
+# batch parameter and is called repeatedly instead.
+_FAL_BATCH_MODELS = {"fal-ai/flux-2/klein/9b", "fal-ai/nano-banana-pro",
+                     "fal-ai/gpt-image-2"}
 
 # Per-provider size arguments. Each provider (and, within BFL/FAL, each model
 # family) names the size parameter differently; these were verified against
@@ -284,6 +304,92 @@ def generic_model_spec(provider, model_id):
         if m["id"] == model_id:
             return m
     raise ApiError("Unknown model for %s: %s" % (provider, model_id))
+
+
+def generic_quality_options(provider, model_id):
+    """Quality values the UI may offer for this model. Empty = fixed model."""
+    generic_model_spec(provider, model_id)   # unknown pair -> ApiError
+    if provider == "openai":
+        return list(GENERIC_QUALITIES)
+    if provider == "bfl":
+        return list(GENERIC_QUALITIES) if model_id == "flux-2-flex" else []
+    if (model_id in _FAL_STEP_MODELS or model_id in _FAL_ENUM_QUALITY_MODELS
+            or model_id == "fal-ai/nano-banana-pro"):
+        return list(GENERIC_QUALITIES)
+    return []
+
+
+def generic_quality_args(provider, model_id, quality):
+    """Provider request args implementing ``quality``. {} when no knob exists.
+
+    A model with no quality parameter gets no substitute: sending an invented
+    key would be rejected by the provider, and silently mapping quality onto
+    an unrelated parameter would change the image for reasons the user never
+    asked for.
+    """
+    if quality not in GENERIC_QUALITIES:
+        raise ApiError("Quality must be one of: "
+                       + ", ".join(GENERIC_QUALITIES), 400)
+    generic_model_spec(provider, model_id)
+    if provider == "openai" or model_id in _FAL_ENUM_QUALITY_MODELS:
+        return {"quality": quality}   # native enum, "auto" included
+    if quality == "auto":
+        return {}                     # let the provider default decide
+    if provider == "bfl":
+        if model_id == "flux-2-flex":
+            return {"steps": _BFL_STEP_QUALITY[quality]}
+        return {}
+    if model_id in _FAL_STEP_MODELS:
+        return {"num_inference_steps": _FAL_STEP_QUALITY[quality]}
+    if model_id == "fal-ai/nano-banana-pro":
+        return {"resolution": _FAL_RESOLUTION_QUALITY[quality]}
+    return {}
+
+
+def generic_count_arg(provider, model_id):
+    """Native batch parameter name for this model, or None."""
+    generic_model_spec(provider, model_id)
+    if provider == "openai":
+        return "n"
+    if provider == "fal" and model_id in _FAL_BATCH_MODELS:
+        return "num_images"
+    return None
+
+
+def generic_native_batch(provider, model_id):
+    """True when one request can return more than one image."""
+    return bool(generic_count_arg(provider, model_id))
+
+
+def generic_parse_quality(value):
+    """Request 'quality' -> a member of GENERIC_QUALITIES, or ApiError."""
+    if value is None or value == "":
+        return GENERIC_DEFAULT_QUALITY
+    q = str(value).strip().lower()
+    if q not in GENERIC_QUALITIES:
+        raise ApiError("Quality must be one of: "
+                       + ", ".join(GENERIC_QUALITIES), 400)
+    return q
+
+
+def generic_parse_count(value):
+    """Request 'count' -> 1..GENERIC_MAX_IMAGES, or ApiError.
+
+    bool is rejected explicitly (True is an int in Python and would otherwise
+    read as a batch of one), and so is a float: a batch size is either an int
+    or the decimal digits of one.
+    """
+    if value is None or value == "":
+        return 1
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ApiError("Images must be a whole number between 1 and %d"
+                       % GENERIC_MAX_IMAGES, 400)
+    if not 1 <= value <= GENERIC_MAX_IMAGES:
+        raise ApiError("Images must be between 1 and %d"
+                       % GENERIC_MAX_IMAGES, 400)
+    return value
 
 
 # Periodic CSV/JSON snapshot cadence (seconds) — see backup_all_projects().
@@ -2503,22 +2609,33 @@ def _multipart_body(fields, files):
 
 # --- payload builders (pure; unit-tested for prompt byte-identity) ---------
 
-def build_openai_generic_payload(prompt, model_id, aspect):
-    """OpenAI text-to-image body. ``prompt`` is passed through untouched."""
-    body = {"model": model_id, "prompt": prompt, "quality": "medium", "n": 1}
+def build_openai_generic_payload(prompt, model_id, aspect,
+                                 quality="medium", count=1):
+    """OpenAI text-to-image body. ``prompt`` is passed through untouched.
+
+    ``quality`` and ``count`` are separate request parameters: neither is ever
+    folded into the prompt string.
+    """
+    body = {"model": model_id, "prompt": prompt, "quality": quality,
+            "n": count}
     body.update(generic_size_args("openai", model_id, aspect))
     return body
 
 
-def build_bfl_generic_payload(prompt, model_id, aspect, source_bytes=None):
+def build_bfl_generic_payload(prompt, model_id, aspect, source_bytes=None,
+                              quality="medium", count=1):
     """BFL body. ``prompt`` is passed through untouched.
 
     flux-2-flex defaults prompt_upsampling to TRUE in its schema, which would
     have the provider rewrite the prompt — explicitly disabled here, because
     the Generic tab promises the provider sees exactly what the user typed.
+
+    ``count`` is accepted for symmetry only: no BFL model has a batch
+    parameter, and inventing one would be rejected, so the caller loops.
     """
     body = {"prompt": prompt, "output_format": "png", "safety_tolerance": 2}
     body.update(generic_size_args("bfl", model_id, aspect))
+    body.update(generic_quality_args("bfl", model_id, quality))
     if model_id == "flux-2-flex":
         body["prompt_upsampling"] = False
     if source_bytes is not None:
@@ -2526,11 +2643,16 @@ def build_bfl_generic_payload(prompt, model_id, aspect, source_bytes=None):
     return body
 
 
-def build_fal_generic_payload(prompt, model_id, aspect, source_bytes=None):
+def build_fal_generic_payload(prompt, model_id, aspect, source_bytes=None,
+                              quality="medium", count=1):
     """FAL queue body. ``prompt`` is passed through untouched."""
     body = {"prompt": prompt, "output_format": "png",
             "enable_safety_checker": False, "num_images": 1}
     body.update(generic_size_args("fal", model_id, aspect))
+    body.update(generic_quality_args("fal", model_id, quality))
+    count_arg = generic_count_arg("fal", model_id)
+    if count_arg is not None:
+        body[count_arg] = count
     if source_bytes is not None:
         body["image_urls"] = [_data_uri(source_bytes)]
     return body
@@ -2538,22 +2660,25 @@ def build_fal_generic_payload(prompt, model_id, aspect, source_bytes=None):
 
 # --- provider calls --------------------------------------------------------
 
-def generic_openai_call(prompt, model_id, aspect, key, source_bytes=None):
-    payload = build_openai_generic_payload(prompt, model_id, aspect)
+def generic_openai_call(prompt, model_id, aspect, key, source_bytes=None,
+                        quality="medium", count=1):
+    """Return a list of images — OpenAI batches natively via ``n``."""
+    payload = build_openai_generic_payload(prompt, model_id, aspect, quality,
+                                           count)
     if source_bytes is None:
         resp = _generic_http_json(
             "https://api.openai.com/v1/images/generations",
             data=json.dumps(payload).encode(),
             headers={"Authorization": "Bearer " + key,
                      "Content-Type": "application/json"})
-        return _generic_openai_bytes(resp)
+        return _generic_openai_bytes_all(resp)
 
     # Edit: gpt-image-2 accepts an image with no mask. Only if the API
     # rejects the maskless request do we retry with an all-white mask.
     def _edit(mask=None):
         fields = [("model", payload["model"]), ("prompt", payload["prompt"]),
                   ("size", payload["size"]), ("quality", payload["quality"]),
-                  ("n", "1")]
+                  ("n", str(payload["n"]))]
         files = [("image", "source.png", "image/png", source_bytes)]
         if mask is not None:
             files.append(("mask", "mask.png", "image/png", mask))
@@ -2564,28 +2689,40 @@ def generic_openai_call(prompt, model_id, aspect, key, source_bytes=None):
                      "Content-Type": ctype})
 
     try:
-        return _generic_openai_bytes(_edit())
+        return _generic_openai_bytes_all(_edit())
     except ApiError:
         dims = _png_dimensions(source_bytes)
         if dims is None:
             raise   # can't size a mask — the original error is the useful one
-        return _generic_openai_bytes(_edit(_white_mask_png(*dims)))
+        return _generic_openai_bytes_all(_edit(_white_mask_png(*dims)))
 
 
-def _generic_openai_bytes(resp):
+def _generic_openai_bytes_all(resp):
+    """Every image in an OpenAI images response, decoded/downloaded in order."""
     data = (resp or {}).get("data") or []
     if not data:
         raise ApiError("OpenAI returned no image data", 502)
-    item = data[0]
-    if item.get("b64_json"):
-        return base64.b64decode(item["b64_json"])
-    if item.get("url"):
-        return _generic_http(item["url"], timeout=120)
-    raise ApiError("Unrecognized image payload from OpenAI", 502)
+    out = []
+    for item in data:
+        if item.get("b64_json"):
+            out.append(base64.b64decode(item["b64_json"]))
+        elif item.get("url"):
+            out.append(_generic_http(item["url"], timeout=120))
+        else:
+            raise ApiError("Unrecognized image payload from OpenAI", 502)
+    return out
 
 
-def generic_bfl_call(prompt, model_id, aspect, key, source_bytes=None):
-    payload = build_bfl_generic_payload(prompt, model_id, aspect, source_bytes)
+def _generic_openai_bytes(resp):
+    """The first image only, for single-image callers."""
+    return _generic_openai_bytes_all(resp)[0]
+
+
+def generic_bfl_call(prompt, model_id, aspect, key, source_bytes=None,
+                     quality="medium", count=1):
+    """Return a one-image list — no BFL model batches in a single request."""
+    payload = build_bfl_generic_payload(prompt, model_id, aspect, source_bytes,
+                                        quality, count)
     headers = {"x-key": key, "Content-Type": "application/json",
                "accept": "application/json"}
     submit = _generic_http_json("https://api.bfl.ai/v1/" + model_id,
@@ -2607,7 +2744,7 @@ def generic_bfl_call(prompt, model_id, aspect, key, source_bytes=None):
             if not sample:
                 raise ApiError("BFL reported Ready with no image URL", 502)
             # The signed URL expires in ~10 minutes; download immediately.
-            return _generic_http(sample, timeout=120)
+            return [_generic_http(sample, timeout=120)]
         if status in ("Error", "Failed", "Request Moderated",
                       "Content Moderated"):
             detail = result.get("detail") or result.get("result") or ""
@@ -2617,8 +2754,10 @@ def generic_bfl_call(prompt, model_id, aspect, key, source_bytes=None):
 
 
 def generic_fal_call(prompt, model_id, aspect, key, source_bytes=None,
-                     endpoint_id=None):
-    payload = build_fal_generic_payload(prompt, model_id, aspect, source_bytes)
+                     quality="medium", count=1, endpoint_id=None):
+    """Return every image the queue job produced, in result order."""
+    payload = build_fal_generic_payload(prompt, model_id, aspect, source_bytes,
+                                        quality, count)
     headers = {"Authorization": "Key " + key,
                "Content-Type": "application/json"}
     submit = _generic_http_json(
@@ -2642,31 +2781,69 @@ def generic_fal_call(prompt, model_id, aspect, key, source_bytes=None,
         raise ApiError("FAL timed out after %ds" % GENERIC_POLL_TIMEOUT, 504)
     result = _generic_http_json(response_url, headers=headers, timeout=60)
     images = (result or {}).get("images") or []
-    if not images or not images[0].get("url"):
+    urls = [i.get("url") for i in images if i.get("url")]
+    if not urls:
         raise ApiError("FAL returned no image: %s"
                        % json.dumps(result)[:300], 502)
-    return _generic_http(images[0]["url"], timeout=120)
+    return [_generic_http(u, timeout=120) for u in urls]
 
 
 def generic_call_provider(provider, model_id, prompt, aspect,
-                          source_bytes=None):
-    """Dispatch to one provider. Never falls back to another on failure."""
+                          source_bytes=None, quality="medium", count=1):
+    """Dispatch to one provider. Never falls back to another on failure.
+
+    Returns a LIST of images: as many as the model's native batch parameter
+    yields, or one for a model that has none.
+    """
     spec = generic_model_spec(provider, model_id)
     mode = "edit" if source_bytes is not None else "generate"
     if mode not in spec.get("modes", []):
         raise ApiError("%s does not support %s mode"
                        % (spec.get("label", model_id), mode), 400)
     key = generic_require_key(provider)
+    # Without a native batch parameter the extra images come from repeated
+    # calls (generic_call_provider_batch), so ask this one for a single image.
+    n = count if generic_native_batch(provider, model_id) else 1
     if provider == "openai":
-        return generic_openai_call(prompt, model_id, aspect, key, source_bytes)
+        return generic_openai_call(prompt, model_id, aspect, key, source_bytes,
+                                   quality, n)
     if provider == "bfl":
-        return generic_bfl_call(prompt, model_id, aspect, key, source_bytes)
+        return generic_bfl_call(prompt, model_id, aspect, key, source_bytes,
+                                quality, n)
     if provider == "fal":
         # FAL exposes editing under a separate endpoint id.
         endpoint = spec.get("edit_id") if mode == "edit" else model_id
         return generic_fal_call(prompt, model_id, aspect, key, source_bytes,
-                                endpoint_id=endpoint)
+                                quality, n, endpoint_id=endpoint)
     raise ApiError("Unknown provider: " + str(provider))
+
+
+def generic_call_provider_batch(provider, model_id, prompt, aspect,
+                                source_bytes=None, quality="medium", count=1):
+    """Return (images, errors): image bytes produced, error text per failure.
+
+    A model with a native batch parameter issues ONE request. A model without
+    one is called sequentially ``count`` times — never in parallel, because
+    every provider rate-limits per key and a burst turns a partial batch into
+    a total failure. A partial batch is still a success: the images that came
+    back are returned alongside one error string per failed call.
+    """
+    rounds = 1 if generic_native_batch(provider, model_id) else count
+    images, errors, first_error = [], [], None
+    for _ in range(rounds):
+        try:
+            got = generic_call_provider(provider, model_id, prompt, aspect,
+                                        source_bytes, quality, count)
+            images.extend(b for b in got if b)
+        except ApiError as e:
+            if first_error is None:
+                first_error = e
+            errors.append(str(e))
+    if not images:
+        # Nothing usable came back: surface the provider's own first error
+        # rather than a generic summary of it.
+        raise first_error or ApiError("%s returned no images" % provider, 502)
+    return images, errors
 
 
 # -- Generic storage + index -------------------------------------------------
@@ -4434,10 +4611,17 @@ class Handler(BaseHTTPRequestHandler):
                 "label": spec["label"],
                 "available": bool(get_env_key(spec["key_env"])),
                 "models": [{"id": m["id"], "label": m["label"],
-                            "modes": list(m["modes"])}
+                            "modes": list(m["modes"]),
+                            "quality_options":
+                                generic_quality_options(pid, m["id"]),
+                            "native_batch":
+                                generic_native_batch(pid, m["id"]),
+                            "max_images": GENERIC_MAX_IMAGES}
                            for m in spec["models"]],
             })
-        self._json({"providers": providers})
+        self._json({"providers": providers,
+                    "qualities": list(GENERIC_QUALITIES),
+                    "max_images": GENERIC_MAX_IMAGES})
 
     def api_generic_list(self):
         with GENERIC_LOCK:
@@ -4493,6 +4677,10 @@ class Handler(BaseHTTPRequestHandler):
         if aspect not in GENERIC_ASPECTS:
             raise ApiError("Aspect must be one of: "
                            + ", ".join(GENERIC_ASPECTS))
+        # Quality and batch size are separate request parameters — they are
+        # never expressed as words appended to the prompt.
+        quality = generic_parse_quality(data.get("quality"))
+        count = generic_parse_count(data.get("count"))
         spec = generic_model_spec(provider, model_id)
 
         source_file = str(data.get("source_file") or "").strip()
@@ -4513,37 +4701,60 @@ class Handler(BaseHTTPRequestHandler):
         mode = "edit" if source_bytes is not None else "generate"
 
         started = time.time()
-        img_bytes = generic_call_provider(provider, model_id, prompt, aspect,
-                                          source_bytes)
+        images, errors = generic_call_provider_batch(
+            provider, model_id, prompt, aspect, source_bytes, quality, count)
         elapsed = round(time.time() - started, 2)
-        if not img_bytes:
+        if not images:
             raise ApiError("%s returned an empty image" % spec["label"], 502)
 
         os.makedirs(GENERIC_IMAGES_DIR, exist_ok=True)
-        out_name = "generic_%d_%s.png" % (int(started), os.urandom(4).hex())
-        with open(os.path.join(GENERIC_IMAGES_DIR, out_name), "wb") as f:
-            f.write(img_bytes)
-        dims = _png_dimensions(img_bytes) or (0, 0)
-        entry = {
-            "file": out_name,
-            "url": "api/generic/file/" + out_name,
-            "thumb_url": "api/thumb/generic/" + out_name,
-            "prompt": prompt,          # echoed verbatim, never re-serialized
-            "provider": provider,
-            "model": model_id,
-            "mode": mode,
-            "source_file": source_name,
-            "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "width": dims[0],
-            "height": dims[1],
-            "elapsed": elapsed,
-        }
-        append_generic_index(entry)
-        self._json({"ok": True, "file": out_name,
-                    "url": entry["url"], "thumb_url": entry["thumb_url"],
+        # One gallery entry per image, tied together by a batch id so the UI
+        # can tell "four takes of one prompt" from four separate runs.
+        batch_id = uuid.uuid4().hex
+        created_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+        items = []
+        for index, img_bytes in enumerate(images):
+            while True:
+                out_name = "generic_%d_%s.png" % (int(started),
+                                                  os.urandom(4).hex())
+                out_path = os.path.join(GENERIC_IMAGES_DIR, out_name)
+                if not os.path.exists(out_path):
+                    break
+            with open(out_path, "wb") as f:
+                f.write(img_bytes)
+            dims = _png_dimensions(img_bytes) or (0, 0)
+            entry = {
+                "file": out_name,
+                "url": "api/generic/file/" + out_name,
+                "thumb_url": "api/thumb/generic/" + out_name,
+                "prompt": prompt,      # echoed verbatim, never re-serialized
+                "provider": provider,
+                "model": model_id,
+                "mode": mode,
+                "source_file": source_name,
+                "created_at": created_at,
+                "width": dims[0],
+                "height": dims[1],
+                "elapsed": elapsed,
+                "quality": quality,
+                "batch_id": batch_id,
+                "batch_index": index,
+                "batch_count": len(images),
+            }
+            append_generic_index(entry)
+            items.append({"file": out_name, "url": entry["url"],
+                          "thumb_url": entry["thumb_url"],
+                          "width": dims[0], "height": dims[1],
+                          "elapsed": elapsed, "batch_index": index})
+        self._json({"ok": True, "count": len(images), "quality": quality,
+                    "batch_id": batch_id, "items": items, "errors": errors,
+                    "elapsed": elapsed,
+                    # Legacy single-image fields, kept for the first image.
+                    "file": items[0]["file"], "url": items[0]["url"],
+                    "thumb_url": items[0]["thumb_url"],
                     "provider": provider, "model": model_id, "mode": mode,
-                    "prompt": prompt, "elapsed": elapsed,
-                    "size_kb": len(img_bytes) // 1024})
+                    "prompt": prompt,
+                    "size_kb": len(images[0]) // 1024})
 
     def api_generic_delete(self, data):
         """Delete a generic image and its index entry.
