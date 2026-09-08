@@ -11,6 +11,9 @@ projects/*/project.json
 # Auto-backups
 backups/
 
+# Generic tab scratch pad (uploaded sources, generated images, its index)
+generic/
+
 # Temporary tools
 .check.js
 .audit_*

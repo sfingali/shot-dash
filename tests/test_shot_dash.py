@@ -1033,3 +1033,405 @@ def test_shot_mentions_hero_keywords():
     no_keywords = {"id": "hero_none", "name": "N", "description": "An"}
     assert shot_dash.hero_description_keywords(no_keywords) == []
     assert shot_dash.shot_mentions_hero_keywords(misses, no_keywords) is True
+
+
+# ---------------------------------------------------------------------------
+# Generic pass-through tab
+#
+# The load-bearing property under test is that the user's prompt reaches the
+# provider payload BYTE-IDENTICALLY. Every builder is pure, so these assert
+# it without touching the network.
+# ---------------------------------------------------------------------------
+
+# Prompts chosen to break naive normalization: non-ASCII, emoji, embedded and
+# trailing newlines, and significant leading/trailing spaces.
+GENERIC_PROMPT_SAMPLES = [
+    "a cat",
+    "  leading and trailing spaces  ",
+    "line one\nline two\n",
+    "\n\nleading newlines",
+    "trailing tab\t",
+    "unicode: café naïve — em dash · ümlaut Ω 中文 العربية",
+    "emoji: 🎬🔥👁️‍🗨️ zwj family 👨‍👩‍👧‍👦",
+    "quotes \"double\" 'single' `back` \\backslash\\",
+    "   ",  # whitespace-only is still forwarded verbatim by the builders
+]
+
+# Every (provider, model, aspect) -> expected size args, spelled out rather
+# than computed so a change to the mapping has to be made deliberately here.
+GENERIC_SIZE_EXPECTED = {
+    ("openai", "gpt-image-2"): ({"size": "1536x1024"}, {"size": "1024x1024"},
+                                {"size": "1024x1536"}),
+    ("openai", "gpt-image-1"): ({"size": "1536x1024"}, {"size": "1024x1024"},
+                                {"size": "1024x1536"}),
+    ("bfl", "flux-2-klein-4b"): ({"width": 1536, "height": 1024},
+                                 {"width": 1024, "height": 1024},
+                                 {"width": 1024, "height": 1536}),
+    ("bfl", "flux-2-klein-9b"): ({"width": 1536, "height": 1024},
+                                 {"width": 1024, "height": 1024},
+                                 {"width": 1024, "height": 1536}),
+    ("bfl", "flux-2-pro"): ({"width": 1536, "height": 1024},
+                            {"width": 1024, "height": 1024},
+                            {"width": 1024, "height": 1536}),
+    ("bfl", "flux-2-max"): ({"width": 1536, "height": 1024},
+                            {"width": 1024, "height": 1024},
+                            {"width": 1024, "height": 1536}),
+    ("bfl", "flux-2-flex"): ({"width": 1536, "height": 1024},
+                             {"width": 1024, "height": 1024},
+                             {"width": 1024, "height": 1536}),
+    ("bfl", "flux-pro-1.1"): ({"width": 1536, "height": 1024},
+                              {"width": 1024, "height": 1024},
+                              {"width": 1024, "height": 1536}),
+    ("bfl", "flux-kontext-pro"): ({"aspect_ratio": "16:9"},
+                                  {"aspect_ratio": "1:1"},
+                                  {"aspect_ratio": "9:16"}),
+    ("bfl", "flux-kontext-max"): ({"aspect_ratio": "16:9"},
+                                  {"aspect_ratio": "1:1"},
+                                  {"aspect_ratio": "9:16"}),
+    ("bfl", "flux-pro-1.1-ultra"): ({"aspect_ratio": "16:9"},
+                                    {"aspect_ratio": "1:1"},
+                                    {"aspect_ratio": "9:16"}),
+    ("fal", "fal-ai/flux-2/klein/9b"): ({"image_size": "landscape_16_9"},
+                                        {"image_size": "square_hd"},
+                                        {"image_size": "portrait_16_9"}),
+    ("fal", "fal-ai/flux-2-pro"): ({"image_size": "landscape_16_9"},
+                                   {"image_size": "square_hd"},
+                                   {"image_size": "portrait_16_9"}),
+    ("fal", "fal-ai/nano-banana-pro"): ({"aspect_ratio": "16:9"},
+                                        {"aspect_ratio": "1:1"},
+                                        {"aspect_ratio": "9:16"}),
+    ("fal", "fal-ai/gpt-image-2"): ({"image_size": "landscape_4_3"},
+                                    {"image_size": "square_hd"},
+                                    {"image_size": "portrait_4_3"}),
+}
+
+
+def test_generic_provider_registry_shape():
+    # Three providers, each with a label, a key env var and a non-empty model
+    # list where every model declares its supported modes.
+    assert set(shot_dash.GENERIC_PROVIDERS) == {"openai", "bfl", "fal"}
+
+    for pid, spec in shot_dash.GENERIC_PROVIDERS.items():
+        assert spec["label"], pid
+        assert spec["key_env"], pid
+        assert spec["models"], pid
+        seen_ids = set()
+        for m in spec["models"]:
+            assert m["id"] and m["label"], (pid, m)
+            assert m["id"] not in seen_ids, "duplicate model id %r" % m["id"]
+            seen_ids.add(m["id"])
+            modes = m.get("modes")
+            assert modes, "%s/%s has no modes" % (pid, m["id"])
+            assert set(modes) <= {"generate", "edit"}, (pid, m["id"], modes)
+
+    # FAL edits run against a SEPARATE endpoint id, so every edit-capable FAL
+    # model must carry one; generate-only models must not need it.
+    for m in shot_dash.GENERIC_PROVIDERS["fal"]["models"]:
+        if "edit" in m["modes"]:
+            assert m.get("edit_id"), "fal model %s lacks edit_id" % m["id"]
+
+    # OpenAI and BFL edit through the same id, so they carry no edit_id.
+    for pid in ("openai", "bfl"):
+        for m in shot_dash.GENERIC_PROVIDERS[pid]["models"]:
+            assert "edit_id" not in m, (pid, m["id"])
+
+
+def test_generic_size_args_every_provider_model_aspect():
+    # Exhaustive: every registry model must appear in the expected table, and
+    # every aspect must map to exactly the documented arguments.
+    registry_pairs = {
+        (pid, m["id"])
+        for pid, spec in shot_dash.GENERIC_PROVIDERS.items()
+        for m in spec["models"]
+    }
+    assert registry_pairs == set(GENERIC_SIZE_EXPECTED), (
+        "size mapping and registry disagree: %r"
+        % registry_pairs.symmetric_difference(GENERIC_SIZE_EXPECTED))
+
+    for (provider, model_id), expected in GENERIC_SIZE_EXPECTED.items():
+        for aspect, want in zip(("landscape", "square", "portrait"), expected):
+            got = shot_dash.generic_size_args(provider, model_id, aspect)
+            assert got == want, (provider, model_id, aspect, got, want)
+
+    # An unknown aspect falls back to landscape rather than raising, so a
+    # stale client can't wedge a generation.
+    assert shot_dash.generic_size_args("openai", "gpt-image-2", "nonsense") == \
+        {"size": "1536x1024"}
+
+    with pytest.raises(shot_dash.ApiError):
+        shot_dash.generic_size_args("nope", "gpt-image-2", "square")
+    with pytest.raises(shot_dash.ApiError):
+        shot_dash.generic_size_args("bfl", "not-a-model", "square")
+
+
+@pytest.mark.parametrize("prompt", GENERIC_PROMPT_SAMPLES)
+def test_generic_payload_prompt_is_byte_identical(prompt):
+    # The whole point of the Generic tab: no house style, no suffix, no
+    # trimming, no case folding, no unicode normalization.
+    openai_body = shot_dash.build_openai_generic_payload(
+        prompt, "gpt-image-2", "landscape")
+    bfl_body = shot_dash.build_bfl_generic_payload(
+        prompt, "flux-2-pro", "square")
+    fal_body = shot_dash.build_fal_generic_payload(
+        prompt, "fal-ai/flux-2-pro", "portrait")
+
+    for body in (openai_body, bfl_body, fal_body):
+        assert body["prompt"] == prompt
+        assert body["prompt"].encode("utf-8") == prompt.encode("utf-8")
+
+    # Survives the JSON round trip the HTTP layer actually performs.
+    for body in (openai_body, bfl_body, fal_body):
+        assert json.loads(json.dumps(body))["prompt"] == prompt
+
+
+@pytest.mark.parametrize("prompt", GENERIC_PROMPT_SAMPLES)
+def test_generic_payloads_never_append_anything(prompt):
+    # No payload may carry a system prompt, a style suffix, or any other
+    # field whose value extends the user's prompt.
+    bodies = [
+        shot_dash.build_openai_generic_payload(prompt, "gpt-image-1", "square"),
+        shot_dash.build_bfl_generic_payload(prompt, "flux-2-flex", "landscape"),
+        shot_dash.build_bfl_generic_payload(
+            prompt, "flux-kontext-pro", "portrait", source_bytes=b"\x89PNG\r\n"),
+        shot_dash.build_fal_generic_payload(
+            prompt, "fal-ai/nano-banana-pro", "square"),
+        shot_dash.build_fal_generic_payload(
+            prompt, "fal-ai/gpt-image-2", "landscape", source_bytes=b"\x89PNG"),
+    ]
+    banned = {"system_prompt", "system", "suffix", "style", "style_prompt",
+              "negative_prompt", "prompt_suffix", "house_style", "template",
+              "prompt_prefix", "instructions"}
+    for body in bodies:
+        assert not (banned & set(body)), (body, banned & set(body))
+        # The only field equal to or containing the prompt is "prompt" itself.
+        for k, v in body.items():
+            if k == "prompt" or not isinstance(v, str):
+                continue
+            assert prompt not in v or prompt.strip() == "", (k, v)
+
+    # House-style strings from the storyboard path must never leak in here.
+    joined = json.dumps(bodies)
+    assert shot_dash.HOUSE_STYLE not in joined
+    assert shot_dash.EDIT_SUFFIX not in joined
+    assert shot_dash.EDIT_STYLE_SUFFIX not in joined
+
+
+def test_generic_payload_provider_specific_flags():
+    prompt = "a lighthouse"
+
+    # flux-2-flex defaults prompt_upsampling to TRUE upstream, which would
+    # have the provider REWRITE the prompt — it must be explicitly disabled.
+    flex = shot_dash.build_bfl_generic_payload(prompt, "flux-2-flex", "square")
+    assert flex["prompt_upsampling"] is False
+    assert flex["output_format"] == "png"
+    assert flex["safety_tolerance"] == 2
+
+    # Other BFL models don't default it on, so the key stays absent.
+    pro = shot_dash.build_bfl_generic_payload(prompt, "flux-2-pro", "square")
+    assert "prompt_upsampling" not in pro
+
+    # FAL must not run its safety checker over a pass-through prompt.
+    fal = shot_dash.build_fal_generic_payload(
+        prompt, "fal-ai/flux-2-pro", "square")
+    assert fal["enable_safety_checker"] is False
+    assert fal["num_images"] == 1
+    assert fal["output_format"] == "png"
+
+    # OpenAI carries quality/n but nothing that reshapes the prompt.
+    oa = shot_dash.build_openai_generic_payload(prompt, "gpt-image-2", "square")
+    assert oa == {"model": "gpt-image-2", "prompt": prompt,
+                  "quality": "medium", "n": 1, "size": "1024x1024"}
+
+
+def test_generic_edit_payloads_attach_source_as_data_uri():
+    png = b"\x89PNG\r\n\x1a\n" + b"payload"
+
+    bfl = shot_dash.build_bfl_generic_payload(
+        "edit it", "flux-2-pro", "landscape", source_bytes=png)
+    assert bfl["input_image"].startswith("data:image/png;base64,")
+
+    fal = shot_dash.build_fal_generic_payload(
+        "edit it", "fal-ai/flux-2-pro", "landscape", source_bytes=png)
+    assert isinstance(fal["image_urls"], list) and len(fal["image_urls"]) == 1
+    assert fal["image_urls"][0].startswith("data:image/png;base64,")
+
+    # Generate mode attaches nothing.
+    assert "input_image" not in shot_dash.build_bfl_generic_payload(
+        "x", "flux-2-pro", "square")
+    assert "image_urls" not in shot_dash.build_fal_generic_payload(
+        "x", "fal-ai/flux-2-pro", "square")
+
+
+def test_generic_index_round_trip(tmp_path, monkeypatch):
+    index_path = tmp_path / "generic" / "generic_index.json"
+    monkeypatch.setattr(shot_dash, "GENERIC_DIR", str(tmp_path / "generic"))
+    monkeypatch.setattr(shot_dash, "GENERIC_INDEX_PATH", str(index_path))
+
+    # A missing index reads as empty rather than raising.
+    assert shot_dash.load_generic_index() == []
+
+    entry = {
+        "file": "generic_1_abcd.png",
+        "url": "api/generic/file/generic_1_abcd.png",
+        "thumb_url": "api/thumb/generic/generic_1_abcd.png",
+        "prompt": "  a café at dusk 🎬\nsecond line\n",
+        "provider": "bfl",
+        "model": "flux-2-flex",
+        "mode": "generate",
+        "source_file": "",
+        "created_at": "2026-09-08T12:00:00",
+        "width": 1536,
+        "height": 1024,
+        "elapsed": 12.5,
+    }
+    shot_dash.append_generic_index(entry)
+
+    items = shot_dash.load_generic_index()
+    assert len(items) == 1
+    assert items[0] == entry
+    # The prompt survives the disk round trip byte for byte.
+    assert items[0]["prompt"] == entry["prompt"]
+
+    # Newest first: a second entry is prepended, not appended.
+    second = dict(entry, file="generic_2_efgh.png", prompt="second")
+    shot_dash.append_generic_index(second)
+    items = shot_dash.load_generic_index()
+    assert [i["file"] for i in items] == ["generic_2_efgh.png",
+                                          "generic_1_abcd.png"]
+
+    # A corrupt index degrades to empty instead of taking the tab down.
+    index_path.write_text("{not json", encoding="utf-8")
+    assert shot_dash.load_generic_index() == []
+
+
+def test_generic_safe_name_rejects_traversal_and_absolute_paths():
+    # Legal names are single path components with an image extension.
+    assert shot_dash.generic_safe_name("generic_1_ab.png") == "generic_1_ab.png"
+    assert shot_dash.generic_safe_name(" spaced.PNG ") == "spaced.PNG"
+
+    bad = [
+        "../secret.png",
+        "../../etc/passwd.png",
+        "sub/dir.png",
+        "..\\windows.png",
+        "dir\\file.png",
+        "/etc/passwd.png",
+        "/tmp/abs.png",
+        "..",
+        ".",
+        "",
+        "   ",
+        None,
+        "no_extension",
+        "script.sh",
+        "shots.csv",
+    ]
+    for name in bad:
+        with pytest.raises(shot_dash.ApiError):
+            shot_dash.generic_safe_name(name)
+
+
+def test_generic_file_path_is_confined_to_the_generic_tree(tmp_path,
+                                                           monkeypatch):
+    images = tmp_path / "generic" / "images"
+    sources = tmp_path / "generic" / "sources"
+    images.mkdir(parents=True)
+    sources.mkdir(parents=True)
+    monkeypatch.setattr(shot_dash, "GENERIC_IMAGES_DIR", str(images))
+    monkeypatch.setattr(shot_dash, "GENERIC_SOURCES_DIR", str(sources))
+
+    (images / "out.png").write_bytes(b"\x89PNG\r\n\x1a\nout")
+    (sources / "src.png").write_bytes(b"\x89PNG\r\n\x1a\nsrc")
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"\x89PNG\r\n\x1a\nnope")
+
+    assert shot_dash.generic_file_path("out.png") == str(images / "out.png")
+    assert shot_dash.generic_file_path("src.png") == str(sources / "src.png")
+    assert shot_dash.generic_file_path("missing.png") is None
+
+    # A traversal that would otherwise resolve to a real file outside the
+    # tree is rejected outright, not normalized.
+    for attempt in ("../outside.png", str(outside), "images/../../outside.png"):
+        with pytest.raises(shot_dash.ApiError):
+            shot_dash.generic_file_path(attempt)
+
+
+def test_sniff_image_ext_accepts_real_images_only():
+    assert shot_dash.sniff_image_ext(b"\x89PNG\r\n\x1a\nrest") == "png"
+    assert shot_dash.sniff_image_ext(b"\xff\xd8\xff\xe0rest") == "jpg"
+    assert shot_dash.sniff_image_ext(b"GIF89a rest") == "gif"
+    assert shot_dash.sniff_image_ext(b"GIF87a rest") == "gif"
+    assert shot_dash.sniff_image_ext(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == "webp"
+
+    # Not images: a script, HTML, a PDF, a truncated RIFF, and empty input.
+    assert shot_dash.sniff_image_ext(b"#!/bin/sh\nrm -rf /") is None
+    assert shot_dash.sniff_image_ext(b"<html><body>") is None
+    assert shot_dash.sniff_image_ext(b"%PDF-1.4") is None
+    assert shot_dash.sniff_image_ext(b"RIFF\x00\x00\x00\x00AVI ") is None
+    assert shot_dash.sniff_image_ext(b"") is None
+    assert shot_dash.sniff_image_ext(None) is None
+
+
+def test_generic_routes_are_registered_and_throttled():
+    for route in ("/api/generic/upload", "/api/generic/generate",
+                  "/api/generic/delete"):
+        assert route in shot_dash.Handler.POST_ROUTES, route
+
+    # Generation holds a worker thread for minutes, so it must share the
+    # existing per-IP generation semaphore.
+    assert "/api/generic/generate" in shot_dash.THROTTLED_ROUTES
+    # Uploads and deletes are cheap and must NOT consume a generate slot.
+    assert "/api/generic/upload" not in shot_dash.THROTTLED_ROUTES
+    assert "/api/generic/delete" not in shot_dash.THROTTLED_ROUTES
+
+
+def test_generic_model_spec_lookup_and_edit_mode_rejection():
+    spec = shot_dash.generic_model_spec("fal", "fal-ai/nano-banana-pro")
+    assert spec["edit_id"] == "fal-ai/nano-banana-pro/edit"
+
+    with pytest.raises(shot_dash.ApiError):
+        shot_dash.generic_model_spec("fal", "fal-ai/does-not-exist")
+    with pytest.raises(shot_dash.ApiError):
+        shot_dash.generic_model_spec("nope", "gpt-image-2")
+
+    # A generate-only model must refuse a source image rather than silently
+    # dropping it and returning an unrelated fresh generation.
+    generate_only = shot_dash.generic_model_spec("bfl", "flux-pro-1.1")
+    assert generate_only["modes"] == ["generate"]
+    with pytest.raises(shot_dash.ApiError) as excinfo:
+        shot_dash.generic_call_provider(
+            "bfl", "flux-pro-1.1", "x", "square", source_bytes=b"\x89PNG")
+    assert "edit" in str(excinfo.value).lower()
+
+
+def test_env_file_parsing_is_shared_by_openai_and_generic_keys(tmp_path,
+                                                               monkeypatch):
+    # One parser serves both the legacy OpenAI loader and the generic
+    # providers, so quoting rules can never drift between them.
+    env = tmp_path / ".env"
+    env.write_text(
+        "# a comment\n"
+        "\n"
+        "OPENAI_KEY='sk-quoted-single'\n"
+        'BFL_API_KEY="bfl-quoted-double"\n'
+        "FAL_KEY=fal-bare\n"
+        "MALFORMED_LINE_NO_EQUALS\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(shot_dash, "ENV_PATH", str(env))
+    for var in ("OPENAI_API_KEY", "OPENAI_KEY", "VOICE_TOOLS_OPENAI_KEY",
+                "BFL_API_KEY", "FAL_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    shot_dash._invalidate_key_cache()
+
+    assert shot_dash.get_env_key("BFL_API_KEY") == "bfl-quoted-double"
+    assert shot_dash.get_env_key("FAL_KEY") == "fal-bare"
+    assert shot_dash.get_openai_key() == "sk-quoted-single"
+    assert shot_dash.get_env_key("NOT_PRESENT") is None
+
+    # A real environment variable wins over the .env file.
+    shot_dash._invalidate_key_cache()
+    monkeypatch.setenv("FAL_KEY", "fal-from-env")
+    assert shot_dash.get_env_key("FAL_KEY") == "fal-from-env"
+
+    shot_dash._invalidate_key_cache()

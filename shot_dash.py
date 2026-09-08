@@ -64,6 +64,7 @@ import shutil
 import sys
 import threading
 import time
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -140,6 +141,150 @@ IMAGE_MODELS = {
     },
 }
 DEFAULT_MODEL = "gpt-image-2"
+
+# -- Generic pass-through providers -----------------------------------------
+# The Generic tab is a raw pass-through to three image providers. Its ONE
+# hard rule: the user's prompt reaches the provider byte-for-byte. Nothing in
+# this section may call build_generation_prompt(), hero_fragments(), append a
+# suffix, or otherwise touch the prompt string — that is the whole point of
+# the feature. flux-2-flex's schema defaults prompt_upsampling to true, so it
+# is explicitly disabled below for the same reason.
+#
+# "modes" lists what a model supports. FAL exposes editing under a SEPARATE
+# model id, so edit-capable FAL entries carry "edit_id"; OpenAI and BFL use
+# the same id for both modes.
+GENERIC_PROVIDERS = {
+    "openai": {"label": "OpenAI", "key_env": "OPENAI_API_KEY", "models": [
+        {"id": "gpt-image-2", "label": "GPT Image 2",
+         "modes": ["generate", "edit"]},
+        {"id": "gpt-image-1", "label": "GPT Image 1",
+         "modes": ["generate", "edit"]},
+    ]},
+    "bfl": {"label": "Black Forest Labs", "key_env": "BFL_API_KEY", "models": [
+        {"id": "flux-2-klein-4b", "label": "FLUX.2 klein 4B",
+         "modes": ["generate", "edit"]},
+        {"id": "flux-2-klein-9b", "label": "FLUX.2 klein 9B",
+         "modes": ["generate", "edit"]},
+        {"id": "flux-2-flex", "label": "FLUX.2 flex",
+         "modes": ["generate", "edit"]},
+        {"id": "flux-2-pro", "label": "FLUX.2 pro",
+         "modes": ["generate", "edit"]},
+        {"id": "flux-2-max", "label": "FLUX.2 max",
+         "modes": ["generate", "edit"]},
+        {"id": "flux-kontext-pro", "label": "FLUX.1 Kontext pro",
+         "modes": ["generate", "edit"]},
+        {"id": "flux-kontext-max", "label": "FLUX.1 Kontext max",
+         "modes": ["generate", "edit"]},
+        {"id": "flux-pro-1.1", "label": "FLUX 1.1 pro",
+         "modes": ["generate"]},
+        {"id": "flux-pro-1.1-ultra", "label": "FLUX 1.1 pro Ultra",
+         "modes": ["generate"]},
+    ]},
+    "fal": {"label": "FAL.ai", "key_env": "FAL_KEY", "models": [
+        {"id": "fal-ai/flux-2/klein/9b", "label": "FLUX 2 Klein 9B",
+         "modes": ["generate", "edit"],
+         "edit_id": "fal-ai/flux-2/klein/9b/edit"},
+        {"id": "fal-ai/flux-2-pro", "label": "FLUX 2 Pro",
+         "modes": ["generate", "edit"],
+         "edit_id": "fal-ai/flux-2-pro/edit"},
+        {"id": "fal-ai/nano-banana-pro", "label": "Nano Banana Pro",
+         "modes": ["generate", "edit"],
+         "edit_id": "fal-ai/nano-banana-pro/edit"},
+        {"id": "fal-ai/gpt-image-2", "label": "GPT Image 2 (FAL)",
+         "modes": ["generate", "edit"],
+         "edit_id": "openai/gpt-image-2/edit"},
+    ]},
+}
+
+GENERIC_ASPECTS = ("landscape", "square", "portrait")
+
+# Per-provider size arguments. Each provider (and, within BFL/FAL, each model
+# family) names the size parameter differently; these were verified against
+# the live provider OpenAPI/schemas. Aspect index: 0 landscape, 1 square,
+# 2 portrait.
+_BFL_WH_MODELS = {"flux-2-klein-4b", "flux-2-klein-9b", "flux-2-pro",
+                  "flux-2-max", "flux-2-flex", "flux-pro-1.1"}
+_BFL_RATIO_MODELS = {"flux-kontext-pro", "flux-kontext-max",
+                     "flux-pro-1.1-ultra"}
+_FAL_IMAGE_SIZE_MODELS = {"fal-ai/flux-2/klein/9b", "fal-ai/flux-2-pro"}
+
+# Poll cadence/ceiling shared by the BFL and FAL async job APIs.
+GENERIC_POLL_INTERVAL = 1.0
+GENERIC_POLL_TIMEOUT = 180
+GENERIC_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+GENERIC_THUMB_WIDTH = 200
+
+# Magic-byte signatures accepted by /api/generic/upload, mapped to the
+# extension the decoded bytes are written with.
+_IMAGE_MAGIC = (
+    (b"\x89PNG\r\n\x1a\n", "png"),
+    (b"\xff\xd8\xff", "jpg"),
+    (b"GIF87a", "gif"),
+    (b"GIF89a", "gif"),
+)
+
+
+def sniff_image_ext(data):
+    """Return 'png'/'jpg'/'webp'/'gif' for real image bytes, else None.
+
+    Magic-byte sniffing only — the client-supplied filename and MIME type are
+    never trusted for this decision.
+    """
+    if not isinstance(data, (bytes, bytearray)):
+        return None
+    data = bytes(data)
+    for sig, ext in _IMAGE_MAGIC:
+        if data.startswith(sig):
+            return ext
+    # WEBP is a RIFF container: 'RIFF' <4-byte size> 'WEBP'.
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def generic_size_args(provider, model_id, aspect):
+    """Size/aspect request arguments for one provider+model combination.
+
+    ``aspect`` is 'landscape' | 'square' | 'portrait'; anything else falls
+    back to landscape so a stale client can never wedge a generation.
+    """
+    try:
+        i = GENERIC_ASPECTS.index(aspect)
+    except ValueError:
+        i = 0
+    if provider == "openai":
+        return {"size": ("1536x1024", "1024x1024", "1024x1536")[i]}
+    if provider == "bfl":
+        if model_id in _BFL_RATIO_MODELS:
+            return {"aspect_ratio": ("16:9", "1:1", "9:16")[i]}
+        if model_id in _BFL_WH_MODELS:
+            return [{"width": 1536, "height": 1024},
+                    {"width": 1024, "height": 1024},
+                    {"width": 1024, "height": 1536}][i]
+        raise ApiError("Unknown BFL model: " + str(model_id))
+    if provider == "fal":
+        if model_id in _FAL_IMAGE_SIZE_MODELS:
+            return {"image_size":
+                    ("landscape_16_9", "square_hd", "portrait_16_9")[i]}
+        if model_id == "fal-ai/nano-banana-pro":
+            return {"aspect_ratio": ("16:9", "1:1", "9:16")[i]}
+        if model_id == "fal-ai/gpt-image-2":
+            return {"image_size":
+                    ("landscape_4_3", "square_hd", "portrait_4_3")[i]}
+        raise ApiError("Unknown FAL model: " + str(model_id))
+    raise ApiError("Unknown provider: " + str(provider))
+
+
+def generic_model_spec(provider, model_id):
+    """Return the registry entry for provider/model, or raise ApiError."""
+    prov = GENERIC_PROVIDERS.get(provider)
+    if prov is None:
+        raise ApiError("Unknown provider: " + str(provider))
+    for m in prov["models"]:
+        if m["id"] == model_id:
+            return m
+    raise ApiError("Unknown model for %s: %s" % (provider, model_id))
+
 
 # Periodic CSV/JSON snapshot cadence (seconds) — see backup_all_projects().
 BACKUP_INTERVAL = 600
@@ -236,11 +381,21 @@ PROJECTS_DIR = os.path.join(SCRIPT_DIR, "projects")
 ACTIVE_PATH = os.path.join(PROJECTS_DIR, "active.json")
 BACKUPS_DIR = os.path.join(SCRIPT_DIR, "backups")
 
+# The Generic tab is app-level, not project-scoped: its images and index live
+# beside the projects tree and survive project switches, because a
+# pass-through generation has no shot/CSV row to belong to.
+DATA_DIR = SCRIPT_DIR
+GENERIC_DIR = os.path.join(DATA_DIR, "generic")
+GENERIC_SOURCES_DIR = os.path.join(GENERIC_DIR, "sources")
+GENERIC_IMAGES_DIR = os.path.join(GENERIC_DIR, "images")
+GENERIC_INDEX_PATH = os.path.join(GENERIC_DIR, "generic_index.json")
+
 CSV_LOCK = threading.Lock()
 SHOTLIST_LOCK = threading.Lock()
 HEROES_LOCK = threading.Lock()
 JOBS_LOCK = threading.Lock()
 DURABLE_JOBS_LOCK = threading.Lock()
+GENERIC_LOCK = threading.Lock()
 PROJECT_LOCK = threading.Lock()
 SERVER_STARTED_AT = None  # set in main(); used to detect interrupted batches
 
@@ -2046,12 +2201,54 @@ CT = {
 
 # -- OpenAI client ---------------------------------------------------------
 _OPENAI_KEY_CACHE = None
+_ENV_FILE_CACHE = None
 
 
 def _invalidate_key_cache():
     """Reset the cached OpenAI key — call after the user changes it."""
-    global _OPENAI_KEY_CACHE
+    global _OPENAI_KEY_CACHE, _ENV_FILE_CACHE
     _OPENAI_KEY_CACHE = None
+    _ENV_FILE_CACHE = None
+
+
+def _env_file_values():
+    """Parse ENV_PATH once into {name: value}.
+
+    This is THE .env parser for the whole app — get_openai_key() and the
+    Generic tab's provider keys both go through it, so quoting/comment rules
+    can never drift between them. Cached; _invalidate_key_cache() clears it.
+    """
+    global _ENV_FILE_CACHE
+    if _ENV_FILE_CACHE is not None:
+        return _ENV_FILE_CACHE
+    values = {}
+    if os.path.exists(ENV_PATH):
+        try:
+            with open(ENV_PATH, encoding="utf-8") as ef:
+                for line in ef:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    values[k.strip()] = v.strip().strip("'").strip('"')
+        except OSError:
+            pass
+    _ENV_FILE_CACHE = values
+    return values
+
+
+def get_env_key(*names):
+    """First non-empty value for ``names``: real env vars win, then .env."""
+    for n in names:
+        v = os.environ.get(n, "").strip()
+        if v:
+            return v
+    values = _env_file_values()
+    for n in names:
+        v = (values.get(n) or "").strip()
+        if v:
+            return v
+    return None
 
 
 def get_openai_key():
@@ -2061,25 +2258,11 @@ def get_openai_key():
     global _OPENAI_KEY_CACHE
     if _OPENAI_KEY_CACHE is not None:
         return _OPENAI_KEY_CACHE
-    key = os.environ.get("OPENAI_API_KEY", "").strip()
+    key = get_env_key("OPENAI_API_KEY", "OPENAI_KEY",
+                      "VOICE_TOOLS_OPENAI_KEY")
     if key:
         _OPENAI_KEY_CACHE = key
-        return key
-    if os.path.exists(ENV_PATH):
-        try:
-            with open(ENV_PATH, encoding="utf-8") as ef:
-                for line in ef:
-                    line = line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    k, v = line.split("=", 1)
-                    if k.strip() in ("OPENAI_KEY", "VOICE_TOOLS_OPENAI_KEY",
-                                     "OPENAI_API_KEY"):
-                        _OPENAI_KEY_CACHE = v.strip().strip("'").strip('"')
-                        return _OPENAI_KEY_CACHE
-        except OSError:
-            pass
-    return None
+    return key
 
 
 def require_openai_key():
@@ -2191,6 +2374,358 @@ def openai_describe_image(img_bytes, mime, key):
     if not text:
         raise ApiError("GPT-4o returned an empty description", 502)
     return text
+
+
+# -- Generic pass-through provider clients ----------------------------------
+# stdlib only. NOTHING here may modify the prompt: every payload builder takes
+# the user's string and puts it in the request unchanged. The builders are
+# split out from the HTTP calls so the tests can assert byte-identity of the
+# prompt without touching the network.
+#
+# A provider failure NEVER falls back to another provider — the user picked a
+# provider and must see that provider's own error text (the FAL balance
+# message in particular).
+
+
+def generic_require_key(provider):
+    spec = GENERIC_PROVIDERS.get(provider)
+    if spec is None:
+        raise ApiError("Unknown provider: " + str(provider))
+    key = get_env_key(spec["key_env"])
+    if not key:
+        raise ApiError("%s API key not found — set %s or add it to %s"
+                       % (spec["label"], spec["key_env"], ENV_PATH), 500)
+    return key
+
+
+def _generic_http(url, data=None, headers=None, timeout=180, method=None):
+    """One HTTP round trip returning raw bytes, with provider error text.
+
+    HTTPError bodies are surfaced VERBATIM (truncated) rather than replaced
+    with a generic message: for FAL a 401/402/403 body carries the balance
+    explanation the user has to read.
+    """
+    req = urllib.request.Request(url, data=data, headers=headers or {},
+                                 method=method)
+    try:
+        return urllib.request.urlopen(req, timeout=timeout).read()
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode(errors="replace")[:600]
+        except Exception:
+            pass
+        raise ApiError("HTTP %d from %s: %s" % (e.code, url, detail),
+                       502 if e.code >= 500 else 400)
+    except urllib.error.URLError as e:
+        raise ApiError("Could not reach %s: %s" % (url, e.reason), 502)
+    except (TimeoutError, OSError) as e:
+        raise ApiError("Request to %s timed out or dropped: %s" % (url, e),
+                       504)
+
+
+def _generic_http_json(url, data=None, headers=None, timeout=180,
+                       method=None):
+    raw = _generic_http(url, data, headers, timeout, method)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        raise ApiError("Unreadable JSON from %s: %s"
+                       % (url, raw[:300].decode(errors="replace")), 502)
+
+
+def _data_uri(img_bytes):
+    """base64 data URI. BFL and FAL both accept these in place of a URL."""
+    return "data:image/png;base64," + base64.b64encode(img_bytes).decode()
+
+
+def _png_dimensions(data):
+    """(width, height) of PNG/JPEG bytes, or None — stdlib parsing only."""
+    try:
+        if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+            return (int.from_bytes(data[16:20], "big"),
+                    int.from_bytes(data[20:24], "big"))
+        if data[:3] == b"\xff\xd8\xff":
+            i = 2
+            while i + 9 < len(data):
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = data[i + 1]
+                # SOF0-SOF15, excluding the non-frame DHT/JPG/DAC markers.
+                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                    return (int.from_bytes(data[i + 7:i + 9], "big"),
+                            int.from_bytes(data[i + 5:i + 7], "big"))
+                i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
+    except (IndexError, ValueError):
+        pass
+    return None
+
+
+def _white_mask_png(width, height):
+    """All-white RGBA PNG with a fully transparent alpha channel.
+
+    Only used as the OpenAI-edit fallback when the API refuses a maskless
+    edit. Transparent alpha marks the whole frame as editable, which is what
+    "edit this image with no region restriction" means to /v1/images/edits.
+    Written with zlib + struct so it stays stdlib-only (Pillow is optional).
+    """
+    import zlib
+    import struct
+
+    row = b"\x00" + (b"\xff\xff\xff\x00" * width)   # filter byte + RGBA px
+    raw = row * height
+
+    def chunk(tag, payload):
+        c = struct.pack(">I", len(payload)) + tag + payload
+        return c + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def _multipart_body(fields, files):
+    """Encode multipart/form-data. Returns (body_bytes, content_type)."""
+    boundary = "----GenericBoundary" + os.urandom(16).hex()
+    body = b""
+    for name, value in fields:
+        body += ("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n"
+                 % (boundary, name)).encode() + str(value).encode() + b"\r\n"
+    for name, filename, ctype, payload in files:
+        body += ("--%s\r\nContent-Disposition: form-data; name=\"%s\"; "
+                 "filename=\"%s\"\r\nContent-Type: %s\r\n\r\n"
+                 % (boundary, name, filename, ctype)).encode()
+        body += payload + b"\r\n"
+    body += ("--%s--\r\n" % boundary).encode()
+    return body, "multipart/form-data; boundary=" + boundary
+
+
+# --- payload builders (pure; unit-tested for prompt byte-identity) ---------
+
+def build_openai_generic_payload(prompt, model_id, aspect):
+    """OpenAI text-to-image body. ``prompt`` is passed through untouched."""
+    body = {"model": model_id, "prompt": prompt, "quality": "medium", "n": 1}
+    body.update(generic_size_args("openai", model_id, aspect))
+    return body
+
+
+def build_bfl_generic_payload(prompt, model_id, aspect, source_bytes=None):
+    """BFL body. ``prompt`` is passed through untouched.
+
+    flux-2-flex defaults prompt_upsampling to TRUE in its schema, which would
+    have the provider rewrite the prompt — explicitly disabled here, because
+    the Generic tab promises the provider sees exactly what the user typed.
+    """
+    body = {"prompt": prompt, "output_format": "png", "safety_tolerance": 2}
+    body.update(generic_size_args("bfl", model_id, aspect))
+    if model_id == "flux-2-flex":
+        body["prompt_upsampling"] = False
+    if source_bytes is not None:
+        body["input_image"] = _data_uri(source_bytes)
+    return body
+
+
+def build_fal_generic_payload(prompt, model_id, aspect, source_bytes=None):
+    """FAL queue body. ``prompt`` is passed through untouched."""
+    body = {"prompt": prompt, "output_format": "png",
+            "enable_safety_checker": False, "num_images": 1}
+    body.update(generic_size_args("fal", model_id, aspect))
+    if source_bytes is not None:
+        body["image_urls"] = [_data_uri(source_bytes)]
+    return body
+
+
+# --- provider calls --------------------------------------------------------
+
+def generic_openai_call(prompt, model_id, aspect, key, source_bytes=None):
+    payload = build_openai_generic_payload(prompt, model_id, aspect)
+    if source_bytes is None:
+        resp = _generic_http_json(
+            "https://api.openai.com/v1/images/generations",
+            data=json.dumps(payload).encode(),
+            headers={"Authorization": "Bearer " + key,
+                     "Content-Type": "application/json"})
+        return _generic_openai_bytes(resp)
+
+    # Edit: gpt-image-2 accepts an image with no mask. Only if the API
+    # rejects the maskless request do we retry with an all-white mask.
+    def _edit(mask=None):
+        fields = [("model", payload["model"]), ("prompt", payload["prompt"]),
+                  ("size", payload["size"]), ("quality", payload["quality"]),
+                  ("n", "1")]
+        files = [("image", "source.png", "image/png", source_bytes)]
+        if mask is not None:
+            files.append(("mask", "mask.png", "image/png", mask))
+        body, ctype = _multipart_body(fields, files)
+        return _generic_http_json(
+            "https://api.openai.com/v1/images/edits", data=body,
+            headers={"Authorization": "Bearer " + key,
+                     "Content-Type": ctype})
+
+    try:
+        return _generic_openai_bytes(_edit())
+    except ApiError:
+        dims = _png_dimensions(source_bytes)
+        if dims is None:
+            raise   # can't size a mask — the original error is the useful one
+        return _generic_openai_bytes(_edit(_white_mask_png(*dims)))
+
+
+def _generic_openai_bytes(resp):
+    data = (resp or {}).get("data") or []
+    if not data:
+        raise ApiError("OpenAI returned no image data", 502)
+    item = data[0]
+    if item.get("b64_json"):
+        return base64.b64decode(item["b64_json"])
+    if item.get("url"):
+        return _generic_http(item["url"], timeout=120)
+    raise ApiError("Unrecognized image payload from OpenAI", 502)
+
+
+def generic_bfl_call(prompt, model_id, aspect, key, source_bytes=None):
+    payload = build_bfl_generic_payload(prompt, model_id, aspect, source_bytes)
+    headers = {"x-key": key, "Content-Type": "application/json",
+               "accept": "application/json"}
+    submit = _generic_http_json("https://api.bfl.ai/v1/" + model_id,
+                                data=json.dumps(payload).encode(),
+                                headers=headers)
+    # The polling URL is regional (api.us2.bfl.ai, ...) and must be used
+    # verbatim — reconstructing it from the base host 404s.
+    polling_url = (submit or {}).get("polling_url")
+    if not polling_url:
+        raise ApiError("BFL did not return a polling_url: %s"
+                       % json.dumps(submit)[:300], 502)
+    deadline = time.time() + GENERIC_POLL_TIMEOUT
+    while time.time() < deadline:
+        result = _generic_http_json(polling_url, headers={"x-key": key},
+                                    timeout=60)
+        status = (result or {}).get("status") or ""
+        if status == "Ready":
+            sample = ((result.get("result") or {}).get("sample") or "")
+            if not sample:
+                raise ApiError("BFL reported Ready with no image URL", 502)
+            # The signed URL expires in ~10 minutes; download immediately.
+            return _generic_http(sample, timeout=120)
+        if status in ("Error", "Failed", "Request Moderated",
+                      "Content Moderated"):
+            detail = result.get("detail") or result.get("result") or ""
+            raise ApiError("BFL %s: %s" % (status, json.dumps(detail)[:400]))
+        time.sleep(GENERIC_POLL_INTERVAL)
+    raise ApiError("BFL timed out after %ds" % GENERIC_POLL_TIMEOUT, 504)
+
+
+def generic_fal_call(prompt, model_id, aspect, key, source_bytes=None,
+                     endpoint_id=None):
+    payload = build_fal_generic_payload(prompt, model_id, aspect, source_bytes)
+    headers = {"Authorization": "Key " + key,
+               "Content-Type": "application/json"}
+    submit = _generic_http_json(
+        "https://queue.fal.run/" + (endpoint_id or model_id),
+        data=json.dumps(payload).encode(), headers=headers)
+    status_url = (submit or {}).get("status_url")
+    response_url = (submit or {}).get("response_url")
+    if not status_url or not response_url:
+        raise ApiError("FAL did not return queue URLs: %s"
+                       % json.dumps(submit)[:300], 502)
+    deadline = time.time() + GENERIC_POLL_TIMEOUT
+    while time.time() < deadline:
+        state = _generic_http_json(status_url, headers=headers, timeout=60)
+        status = (state or {}).get("status") or ""
+        if status == "COMPLETED":
+            break
+        if status in ("FAILED", "ERROR"):
+            raise ApiError("FAL %s: %s" % (status, json.dumps(state)[:400]))
+        time.sleep(GENERIC_POLL_INTERVAL)
+    else:
+        raise ApiError("FAL timed out after %ds" % GENERIC_POLL_TIMEOUT, 504)
+    result = _generic_http_json(response_url, headers=headers, timeout=60)
+    images = (result or {}).get("images") or []
+    if not images or not images[0].get("url"):
+        raise ApiError("FAL returned no image: %s"
+                       % json.dumps(result)[:300], 502)
+    return _generic_http(images[0]["url"], timeout=120)
+
+
+def generic_call_provider(provider, model_id, prompt, aspect,
+                          source_bytes=None):
+    """Dispatch to one provider. Never falls back to another on failure."""
+    spec = generic_model_spec(provider, model_id)
+    mode = "edit" if source_bytes is not None else "generate"
+    if mode not in spec.get("modes", []):
+        raise ApiError("%s does not support %s mode"
+                       % (spec.get("label", model_id), mode), 400)
+    key = generic_require_key(provider)
+    if provider == "openai":
+        return generic_openai_call(prompt, model_id, aspect, key, source_bytes)
+    if provider == "bfl":
+        return generic_bfl_call(prompt, model_id, aspect, key, source_bytes)
+    if provider == "fal":
+        # FAL exposes editing under a separate endpoint id.
+        endpoint = spec.get("edit_id") if mode == "edit" else model_id
+        return generic_fal_call(prompt, model_id, aspect, key, source_bytes,
+                                endpoint_id=endpoint)
+    raise ApiError("Unknown provider: " + str(provider))
+
+
+# -- Generic storage + index -------------------------------------------------
+
+def generic_safe_name(name):
+    """Validate a single-component image filename, or raise ApiError.
+
+    The Generic tree is flat, so a legal name has no directory separators at
+    all: '../x', 'a/b' and '/abs/path' are all rejected outright rather than
+    normalized (same guarantee as the /api/frame/ handler, stated as a
+    whitelist instead of a blacklist).
+    """
+    n = str(name or "").strip()
+    if not n or n in (".", ".."):
+        raise ApiError("Invalid file name: %r" % (name or ""), 400)
+    if "/" in n or "\\" in n or os.path.isabs(n) or n != os.path.basename(n):
+        raise ApiError("Invalid file name: %r" % n, 400)
+    if os.path.splitext(n)[1].lower() not in ALLOWED_IMAGE_EXTS:
+        raise ApiError("Not an image file: %r" % n, 400)
+    return n
+
+
+def generic_file_path(name, must_exist=True):
+    """Absolute path of a generic image (output first, then upload source)."""
+    safe = generic_safe_name(name)
+    for base in (GENERIC_IMAGES_DIR, GENERIC_SOURCES_DIR):
+        p = os.path.join(base, safe)
+        if os.path.isfile(p):
+            return p
+    if must_exist:
+        return None
+    return os.path.join(GENERIC_IMAGES_DIR, safe)
+
+
+def load_generic_index():
+    try:
+        with open(GENERIC_INDEX_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def save_generic_index(items):
+    """REQUIRES: GENERIC_LOCK held by caller. Atomic tmp + replace."""
+    os.makedirs(GENERIC_DIR, exist_ok=True)
+    tmp = GENERIC_INDEX_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(items, f, indent=2)
+    os.replace(tmp, GENERIC_INDEX_PATH)
+
+
+def append_generic_index(entry):
+    """Prepend an entry so the index is newest-first on disk and in the UI."""
+    with GENERIC_LOCK:
+        items = load_generic_index()
+        items.insert(0, entry)
+        save_generic_index(items)
+    return entry
 
 
 # -- Versioning ------------------------------------------------------------
@@ -2698,7 +3233,8 @@ def start_job_worker(job_id, req_ctx):
 # per-IP semaphore caps how many can be in flight at once (503 beyond that).
 THROTTLED_ROUTES = {"/api/generate", "/api/edit", "/api/generate_ref",
                     "/api/ref_edit", "/api/mass_regen", "/api/describe_ref",
-                    "/api/ref_variations", "/api/generate_from_hero"}
+                    "/api/ref_variations", "/api/generate_from_hero",
+                    "/api/generic/generate"}
 _GEN_SEMS = {}
 _GEN_SEMS_LOCK = threading.Lock()
 
@@ -2810,10 +3346,18 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", 0) or 0)
         except ValueError:
             raise ApiError("Bad Content-Length")
-        if length > MAX_BODY_BYTES:
+        # The Generic tab posts base64 image bytes inline (uploads, and the
+        # data URIs an edit forwards), so it gets a larger ceiling. Every
+        # other route keeps the 1 MB limit.
+        path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/generic/"):
+            limit, label = GENERIC_MAX_UPLOAD_BYTES, "25 MB"
+        else:
+            limit, label = MAX_BODY_BYTES, "1 MB"
+        if length > limit:
             # body is left unread — don't reuse this connection
             self.close_connection = True
-            raise ApiError("Request body too large (max 1 MB)", 413)
+            raise ApiError("Request body too large (max %s)" % label, 413)
         if length <= 0:
             return {}
         raw = self.rfile.read(length)
@@ -3000,6 +3544,30 @@ class Handler(BaseHTTPRequestHandler):
                 self._serve_image(filepath, cache=True)
             else:
                 self._error("Reference not found: " + rel, 404)
+
+        elif path == "/api/generic/providers":
+            self.api_generic_providers()
+
+        elif path == "/api/generic/list":
+            self.api_generic_list()
+
+        elif path.startswith("/api/thumb/generic/"):
+            name = urllib.parse.unquote(path[len("/api/thumb/generic/"):])
+            filepath = generic_file_path(name)
+            if filepath:
+                self._serve_image(
+                    make_thumbnail(filepath, GENERIC_DIR,
+                                   GENERIC_THUMB_WIDTH), cache=True)
+            else:
+                self._error("Image not found: " + name, 404)
+
+        elif path.startswith("/api/generic/file/"):
+            name = urllib.parse.unquote(path[len("/api/generic/file/"):])
+            filepath = generic_file_path(name)
+            if filepath:
+                self._serve_image(filepath, cache=True)
+            else:
+                self._error("Image not found: " + name, 404)
 
         else:
             self._error("Not found", 404)
@@ -3853,6 +4421,161 @@ class Handler(BaseHTTPRequestHandler):
         start_job_worker(job_id, req_ctx)
         self._json({"ok": True, "job_id": job_id, "count": queued})
 
+    # === GENERIC PASS-THROUGH ENDPOINTS ===
+    # A raw prompt -> image path across three providers, with NO prompt
+    # assembly of any kind. Never call build_generation_prompt() or
+    # hero_fragments() from here: the contract is that the provider receives
+    # exactly the bytes the user typed.
+    def api_generic_providers(self):
+        providers = []
+        for pid, spec in GENERIC_PROVIDERS.items():
+            providers.append({
+                "id": pid,
+                "label": spec["label"],
+                "available": bool(get_env_key(spec["key_env"])),
+                "models": [{"id": m["id"], "label": m["label"],
+                            "modes": list(m["modes"])}
+                           for m in spec["models"]],
+            })
+        self._json({"providers": providers})
+
+    def api_generic_list(self):
+        with GENERIC_LOCK:
+            items = load_generic_index()
+        self._json({"items": items})
+
+    def api_generic_upload(self, data):
+        """Store a user-supplied source image for edit mode.
+
+        The base64 payload is decoded and then sniffed for real image magic
+        bytes — the client's filename and MIME type are never trusted.
+        """
+        raw = data.get("data") or data.get("data_uri") or ""
+        if not isinstance(raw, str) or not raw.strip():
+            raise ApiError("Missing image data")
+        if raw.startswith("data:"):
+            raw = raw.split(",", 1)[-1]
+        try:
+            img_bytes = base64.b64decode(raw, validate=False)
+        except (ValueError, TypeError):
+            raise ApiError("Image data is not valid base64")
+        if not img_bytes:
+            raise ApiError("Image data is empty")
+        if len(img_bytes) > GENERIC_MAX_UPLOAD_BYTES:
+            raise ApiError("Image too large (max 25 MB decoded)", 413)
+        ext = sniff_image_ext(img_bytes)
+        if ext is None:
+            raise ApiError("Not a valid image — expected PNG, JPEG, WEBP "
+                           "or GIF")
+        os.makedirs(GENERIC_SOURCES_DIR, exist_ok=True)
+        name = "%s.%s" % (uuid.uuid4().hex, ext)
+        path = os.path.join(GENERIC_SOURCES_DIR, name)
+        with open(path, "wb") as f:
+            f.write(img_bytes)
+        self._json({"ok": True, "file": path, "name": name,
+                    "url": "api/generic/file/" + name,
+                    "thumb_url": "api/thumb/generic/" + name,
+                    "data_uri": "data:image/%s;base64,%s"
+                                % ("jpeg" if ext == "jpg" else ext,
+                                   base64.b64encode(img_bytes).decode()),
+                    "size_kb": len(img_bytes) // 1024})
+
+    def api_generic_generate(self, data):
+        # The prompt is read once and forwarded unchanged: no strip(), no
+        # normalization, no suffix. Only the emptiness CHECK is whitespace
+        # tolerant, so " " alone is still rejected.
+        prompt = data.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ApiError("A prompt is required")
+        provider = str(data.get("provider") or "").strip()
+        model_id = str(data.get("model") or "").strip()
+        aspect = str(data.get("aspect") or "landscape").strip().lower()
+        if aspect not in GENERIC_ASPECTS:
+            raise ApiError("Aspect must be one of: "
+                           + ", ".join(GENERIC_ASPECTS))
+        spec = generic_model_spec(provider, model_id)
+
+        source_file = str(data.get("source_file") or "").strip()
+        source_bytes = None
+        source_name = ""
+        if source_file:
+            source_name = os.path.basename(source_file)
+            src_path = generic_file_path(source_name)
+            if not src_path:
+                raise ApiError("Source image not found: " + source_name, 404)
+            if "edit" not in spec.get("modes", []):
+                raise ApiError(
+                    "%s cannot edit images — it is generate-only. Remove the "
+                    "source image or pick an edit-capable model."
+                    % spec["label"], 400)
+            with open(src_path, "rb") as f:
+                source_bytes = f.read()
+        mode = "edit" if source_bytes is not None else "generate"
+
+        started = time.time()
+        img_bytes = generic_call_provider(provider, model_id, prompt, aspect,
+                                          source_bytes)
+        elapsed = round(time.time() - started, 2)
+        if not img_bytes:
+            raise ApiError("%s returned an empty image" % spec["label"], 502)
+
+        os.makedirs(GENERIC_IMAGES_DIR, exist_ok=True)
+        out_name = "generic_%d_%s.png" % (int(started), os.urandom(4).hex())
+        with open(os.path.join(GENERIC_IMAGES_DIR, out_name), "wb") as f:
+            f.write(img_bytes)
+        dims = _png_dimensions(img_bytes) or (0, 0)
+        entry = {
+            "file": out_name,
+            "url": "api/generic/file/" + out_name,
+            "thumb_url": "api/thumb/generic/" + out_name,
+            "prompt": prompt,          # echoed verbatim, never re-serialized
+            "provider": provider,
+            "model": model_id,
+            "mode": mode,
+            "source_file": source_name,
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "width": dims[0],
+            "height": dims[1],
+            "elapsed": elapsed,
+        }
+        append_generic_index(entry)
+        self._json({"ok": True, "file": out_name,
+                    "url": entry["url"], "thumb_url": entry["thumb_url"],
+                    "provider": provider, "model": model_id, "mode": mode,
+                    "prompt": prompt, "elapsed": elapsed,
+                    "size_kb": len(img_bytes) // 1024})
+
+    def api_generic_delete(self, data):
+        """Delete a generic image and its index entry.
+
+        This is the ONE place in the app that unlinks an image, and it is
+        confined to the Generic tree: shots/references are still never
+        deleted (archive/bin are moves). Generic images have no CSV row,
+        no version history and no shot to orphan, so a real delete is the
+        honest behaviour for a scratch pad.
+        """
+        name = generic_safe_name(os.path.basename(
+            str(data.get("file") or "").strip()))
+        removed = False
+        for base in (GENERIC_IMAGES_DIR, GENERIC_SOURCES_DIR):
+            p = os.path.join(base, name)
+            if os.path.isfile(p):
+                try:
+                    os.remove(p)
+                    removed = True
+                except OSError as e:
+                    raise ApiError("Could not delete %s: %s" % (name, e), 500)
+        with GENERIC_LOCK:
+            items = load_generic_index()
+            kept = [i for i in items
+                    if str(i.get("file") or "") != name]
+            if len(kept) != len(items):
+                save_generic_index(kept)
+                removed = True
+        if not removed:
+            raise ApiError("Image not found: " + name, 404)
+        self._json({"ok": True, "file": name})
+
     # === SHOTLIST ENDPOINTS (24-column VFX breakdown) ===
     def api_shotlist_create(self, data):
         with SHOTLIST_LOCK:
@@ -4221,6 +4944,9 @@ Handler.POST_ROUTES = {
     "/api/hero_create": Handler.api_hero_create,
     "/api/hero_update": Handler.api_hero_update,
     "/api/hero_delete": Handler.api_hero_delete,
+    "/api/generic/upload": Handler.api_generic_upload,
+    "/api/generic/generate": Handler.api_generic_generate,
+    "/api/generic/delete": Handler.api_generic_delete,
     "/api/project_create": Handler.api_project_create,
     "/api/project_switch": Handler.api_project_switch,
     "/api/project_update": Handler.api_project_update,
