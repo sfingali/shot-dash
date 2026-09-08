@@ -1813,3 +1813,443 @@ def test_env_file_parsing_is_shared_by_openai_and_generic_keys(tmp_path,
     assert shot_dash.get_env_key("FAL_KEY") == "fal-from-env"
 
     shot_dash._invalidate_key_cache()
+
+
+# ---------------------------------------------------------------------------
+# Detailed aspect ratios (Sep 2026)
+# ---------------------------------------------------------------------------
+
+_FIT_FLUX2 = {
+    "21:9": (1568, 672), "2:1": (1440, 720), "16:9": (1280, 720),
+    "3:2": (1248, 832), "4:3": (1152, 864), "5:4": (1120, 896),
+    "1:1": (1024, 1024), "4:5": (896, 1120), "3:4": (864, 1152),
+    "2:3": (832, 1248), "9:16": (720, 1280), "9:21": (672, 1568),
+}
+_FIT_PRO11 = {
+    "21:9": (1344, 576), "2:1": (1408, 704), "16:9": (1024, 576),
+    "3:2": (1248, 832), "4:3": (1152, 864), "5:4": (1120, 896),
+    "1:1": (1024, 1024), "4:5": (896, 1120), "3:4": (864, 1152),
+    "2:3": (832, 1248), "9:16": (576, 1024), "9:21": (576, 1344),
+}
+
+
+def test_fit_ratio_flux2_table():
+    rules = dict(shot_dash._GENERIC_SIZE_FAMILIES["flux2"])
+    for ratio, size in _FIT_FLUX2.items():
+        assert shot_dash._ratio_size("flux2", ratio) == size, ratio
+
+
+def test_fit_ratio_openai2_matches_flux2_table():
+    for ratio, size in _FIT_FLUX2.items():
+        assert shot_dash._ratio_size("openai2", ratio) == size, ratio
+
+
+def test_fit_ratio_pro11_table():
+    for ratio, size in _FIT_PRO11.items():
+        assert shot_dash._ratio_size("pro11", ratio) == size, ratio
+
+
+def test_fit_ratio_stays_exact_and_legal_for_every_family():
+    for family, rules in shot_dash._GENERIC_SIZE_FAMILIES.items():
+        for ratio in shot_dash.GENERIC_RATIOS:
+            w, h = shot_dash._ratio_size(family, ratio)
+            rw, rh = shot_dash._ratio_ints(*shot_dash._ratio_pair(ratio))
+            assert w % rules["step"] == 0 and h % rules["step"] == 0
+            assert abs((w / h) - (rw / rh)) < 1e-9, (family, ratio)
+            assert rules["min_side"] <= w <= rules["max_side"]
+            assert rules["min_side"] <= h <= rules["max_side"]
+            if rules["max_px"]:
+                assert w * h <= rules["max_px"]
+
+
+def test_ratio_pair_accepts_decimals_and_rejects_junk():
+    assert shot_dash._ratio_pair("2.35:1") == (2.35, 1.0)
+    assert shot_dash._ratio_ints(2.35, 1.0) == (47, 20)
+    assert shot_dash._ratio_ints(16, 9) == (16, 9)
+    for junk in ("16", "abc", "0:9", "16:0", "", None, "16:9:4"):
+        with pytest.raises(shot_dash.ApiError):
+            shot_dash._ratio_pair(junk)
+
+
+def test_aspect_options_cover_every_registered_model():
+    for pid, spec in shot_dash.GENERIC_PROVIDERS.items():
+        for model in spec["models"]:
+            options = shot_dash.generic_aspect_options(pid, model["id"])
+            assert options, (pid, model["id"])
+            for option in options:
+                assert set(option) == {"value", "label", "width", "height"}
+                args = shot_dash.generic_aspect_args(pid, model["id"],
+                                                     option["value"])
+                assert isinstance(args, dict)
+
+
+def test_aspect_options_bfl_klein_shows_pixels():
+    options = shot_dash.generic_aspect_options("bfl", "flux-2-klein-9b")
+    assert [o["value"] for o in options] == list(shot_dash.GENERIC_RATIOS)
+    sixteen = [o for o in options if o["value"] == "16:9"][0]
+    assert (sixteen["width"], sixteen["height"]) == (1280, 720)
+    assert "1280x720" in sixteen["label"]
+
+
+def test_aspect_options_bfl_kontext_is_ratio_only():
+    options = shot_dash.generic_aspect_options("bfl", "flux-kontext-pro")
+    assert [o["value"] for o in options] == list(shot_dash.GENERIC_RATIOS)
+    assert all(o["width"] == 0 and o["height"] == 0 for o in options)
+
+
+def test_aspect_options_fal_klein_is_enum_only():
+    options = shot_dash.generic_aspect_options("fal", "fal-ai/flux-2/klein/9b")
+    assert [o["value"] for o in options] == [
+        "square_hd", "landscape_4_3", "landscape_16_9",
+        "portrait_4_3", "portrait_16_9", "square"]
+    assert shot_dash.generic_aspect_custom("fal",
+                                           "fal-ai/flux-2/klein/9b") is None
+
+
+def test_aspect_options_nano_banana_and_openai_gpt_image_1():
+    nano = shot_dash.generic_aspect_options("fal", "fal-ai/nano-banana-pro")
+    assert nano[0]["value"] == "auto"
+    assert [o["value"] for o in nano[1:]] == list(
+        shot_dash._GENERIC_NANO_RATIOS)
+    one = shot_dash.generic_aspect_options("openai", "gpt-image-1")
+    assert [o["value"] for o in one] == ["auto", "1:1", "3:2", "2:3"]
+    assert shot_dash.generic_aspect_custom("openai", "gpt-image-1") is None
+
+
+def test_aspect_custom_modes():
+    assert shot_dash.generic_aspect_custom("bfl", "flux-2-klein-9b") == {
+        "mode": "wh", "min": 64, "max": 4096, "step": 16}
+    assert shot_dash.generic_aspect_custom("bfl", "flux-pro-1.1") == {
+        "mode": "wh", "min": 256, "max": 1440, "step": 32}
+    assert shot_dash.generic_aspect_custom("openai", "gpt-image-2")["mode"] == "wh"
+    assert shot_dash.generic_aspect_custom("bfl", "flux-kontext-max") == {
+        "mode": "ratio", "min": "21:9", "max": "9:21"}
+    assert shot_dash.generic_aspect_custom("fal",
+                                           "fal-ai/nano-banana-pro") is None
+
+
+def _api_error(fn, *args, **kwargs):
+    with pytest.raises(shot_dash.ApiError) as info:
+        fn(*args, **kwargs)
+    return info.value
+
+
+def test_aspect_args_legacy_names_are_byte_identical_to_size_args():
+    for pid, spec in shot_dash.GENERIC_PROVIDERS.items():
+        for model in spec["models"]:
+            for legacy in shot_dash.GENERIC_ASPECTS:
+                assert (shot_dash.generic_aspect_args(pid, model["id"], legacy)
+                        == shot_dash.generic_size_args(pid, model["id"],
+                                                       legacy))
+
+
+def test_aspect_args_auto_omits_the_size_parameter():
+    for pid, spec in shot_dash.GENERIC_PROVIDERS.items():
+        for model in spec["models"]:
+            assert shot_dash.generic_aspect_args(pid, model["id"],
+                                                 "auto") == {}
+
+
+def test_aspect_args_ratio_resolution_per_family():
+    assert shot_dash.generic_aspect_args("openai", "gpt-image-2", "16:9") == {
+        "size": "1280x720"}
+    assert shot_dash.generic_aspect_args("bfl", "flux-2-klein-4b",
+                                         "16:9") == {"width": 1280,
+                                                     "height": 720}
+    assert shot_dash.generic_aspect_args("bfl", "flux-pro-1.1", "16:9") == {
+        "width": 1024, "height": 576}
+    assert shot_dash.generic_aspect_args("bfl", "flux-kontext-pro",
+                                         "16:9") == {"aspect_ratio": "16:9"}
+    assert shot_dash.generic_aspect_args("fal", "fal-ai/flux-2/klein/9b",
+                                         "landscape_16_9") == {
+        "image_size": "landscape_16_9"}
+    assert shot_dash.generic_aspect_args("fal", "fal-ai/nano-banana-pro",
+                                         "16:9") == {"aspect_ratio": "16:9"}
+    assert shot_dash.generic_aspect_args("fal", "fal-ai/gpt-image-2",
+                                         "square_hd") == {
+        "image_size": "square_hd"}
+
+
+def test_aspect_args_custom_wh_ok_and_bad():
+    assert shot_dash.generic_aspect_args(
+        "bfl", "flux-2-klein-9b", "custom",
+        {"width": 768, "height": 768}) == {"width": 768, "height": 768}
+    assert shot_dash.generic_aspect_args(
+        "openai", "gpt-image-2", "custom",
+        {"width": 1280, "height": 720}) == {"size": "1280x720"}
+    for bad in ({"width": 1000, "height": 1000},   # not a multiple of 16
+                {"width": 32, "height": 32},       # below the minimum
+                {"width": 5000, "height": 512},    # above the maximum
+                {"width": 4096, "height": 4096},   # over 4MP
+                {"width": "abc", "height": 512},   # not a number
+                {"width": True, "height": 512},    # bool is not a size
+                {"width": 512},                    # missing height
+                None):
+        assert _api_error(shot_dash.generic_aspect_args, "bfl",
+                          "flux-2-klein-9b", "custom", bad).status == 400
+
+
+def test_aspect_args_openai_gpt_image_2_custom_limits():
+    assert shot_dash.generic_aspect_args(
+        "openai", "gpt-image-2", "custom",
+        {"width": 3840, "height": 2160}) == {"size": "3840x2160"}
+    assert _api_error(shot_dash.generic_aspect_args, "openai", "gpt-image-2",
+                      "custom", {"width": 3840, "height": 3840}).status == 400
+    assert _api_error(shot_dash.generic_aspect_args, "openai", "gpt-image-2",
+                      "custom", {"width": 2560, "height": 640}).status == 400
+
+
+def test_aspect_args_custom_ratio_kontext():
+    assert shot_dash.generic_aspect_args(
+        "bfl", "flux-kontext-pro", "custom",
+        {"ratio": "2.3:1"}) == {"aspect_ratio": "2.3:1"}
+    assert shot_dash.generic_aspect_args(
+        "bfl", "flux-pro-1.1-ultra", "custom",
+        {"ratio": "21:9"}) == {"aspect_ratio": "21:9"}
+    # 2.35:1 (CinemaScope) is wider than the provider's documented 21:9 cap.
+    for bad in ("2.35:1", "4:1", "1:4", "garbage", "", None):
+        assert _api_error(shot_dash.generic_aspect_args, "bfl",
+                          "flux-kontext-pro", "custom",
+                          {"ratio": bad}).status == 400
+
+
+def test_aspect_args_custom_rejected_where_enum_only():
+    for pid, model in (("fal", "fal-ai/flux-2/klein/9b"),
+                       ("fal", "fal-ai/nano-banana-pro"),
+                       ("openai", "gpt-image-1"),
+                       ("bfl", "flux-2-klein-4b")):
+        pass  # bfl klein does accept custom; covered separately
+    assert _api_error(shot_dash.generic_aspect_args, "fal",
+                      "fal-ai/nano-banana-pro", "custom",
+                      {"width": 1024, "height": 1024}).status == 400
+    assert _api_error(shot_dash.generic_aspect_args, "openai", "gpt-image-1",
+                      "custom", {"width": 1024, "height": 1024}).status == 400
+
+
+def test_aspect_args_rejects_unsupported_and_unknown_tokens():
+    assert _api_error(shot_dash.generic_aspect_args, "openai", "gpt-image-1",
+                      "21:9").status == 400
+    assert _api_error(shot_dash.generic_aspect_args, "bfl", "flux-2-klein-9b",
+                      "5:3").status == 400
+    assert _api_error(shot_dash.generic_aspect_args, "fal",
+                      "fal-ai/flux-2/klein/9b", "21:9").status == 400
+    assert _api_error(shot_dash.generic_aspect_args, "fal",
+                      "fal-ai/nano-banana-pro", "landscape_16_9").status == 400
+    assert _api_error(shot_dash.generic_aspect_args, "fal", "nope",
+                      "16:9").status == 400
+
+
+def test_providers_payload_exposes_aspects():
+    stub = _JsonStub()
+    shot_dash.Handler.api_generic_providers(stub)
+    payload = stub.payload
+    assert payload["ratios"] == list(shot_dash.GENERIC_RATIOS)
+    for provider in payload["providers"]:
+        for model in provider["models"]:
+            assert model["aspect_options"]
+            assert "aspect_custom" in model
+
+
+# ---------------------------------------------------------------------------
+# Recurring prompt additions + saved templates (Sep 2026)
+# ---------------------------------------------------------------------------
+
+def test_compose_generic_prompt_exact_join_only():
+    assert shot_dash.compose_generic_prompt("a", "b") == "a b"
+    assert shot_dash.compose_generic_prompt("a", "b", "prepend") == "b a"
+    assert shot_dash.compose_generic_prompt("a", "") == "a"
+    assert shot_dash.compose_generic_prompt("a", None) == "a"
+    assert shot_dash.compose_generic_prompt("a", "b", "append") == "a b"
+    # Nothing is trimmed, normalised or rewritten on either side.
+    assert (shot_dash.compose_generic_prompt("  a  ", "  b  ")
+            == "  a  " + " " + "  b  ")
+    weird = "  a caf\xe9 at dusk \U0001f3ac\nsecond\tline\n"
+    assert shot_dash.compose_generic_prompt(weird, "") is weird
+    assert shot_dash.compose_generic_prompt(weird, "x") == weird + " x"
+
+
+def _prompts_path(tmp_path, monkeypatch):
+    path = tmp_path / "generic" / "generic_prompts.json"
+    monkeypatch.setattr(shot_dash, "GENERIC_DIR", str(tmp_path / "generic"))
+    monkeypatch.setattr(shot_dash, "GENERIC_PROMPTS_PATH", str(path))
+    return path
+
+
+def test_generic_prompt_state_round_trip(tmp_path, monkeypatch):
+    path = _prompts_path(tmp_path, monkeypatch)
+    assert shot_dash.load_generic_prompts() == {
+        "addition": "", "position": "append", "templates": []}
+
+    stub = _JsonStub()
+    shot_dash.Handler.api_generic_prompt_state(
+        stub, {"addition": "  1970s Kodak film, heavy grain  ",
+               "position": "prepend"})
+    assert stub.payload["addition"] == "  1970s Kodak film, heavy grain  "
+    assert stub.payload["position"] == "prepend"
+    assert path.exists()
+
+    read = _JsonStub()
+    shot_dash.Handler.api_generic_prompt_state(read)
+    assert read.payload == stub.payload
+
+    # A corrupt file reads as defaults rather than raising.
+    path.write_text("{not json", encoding="utf-8")
+    assert shot_dash.load_generic_prompts() == {
+        "addition": "", "position": "append", "templates": []}
+
+
+def test_generic_prompt_state_validation(tmp_path, monkeypatch):
+    _prompts_path(tmp_path, monkeypatch)
+    stub = _JsonStub()
+    assert _api_error(shot_dash.Handler.api_generic_prompt_state, stub,
+                      {"addition": 5}).status == 400
+    assert _api_error(shot_dash.Handler.api_generic_prompt_state, stub,
+                      {"position": "sideways"}).status == 400
+    assert _api_error(shot_dash.Handler.api_generic_prompt_state, stub,
+                      {"addition": "x" * (shot_dash.GENERIC_MAX_ADDITION + 1)}
+                      ).status == 400
+
+
+def test_generic_templates_crud(tmp_path, monkeypatch):
+    _prompts_path(tmp_path, monkeypatch)
+    stub = _JsonStub()
+    shot_dash.Handler.api_generic_templates(
+        stub, {"name": "Kodak", "text": "shot on 1970s Kodak film"})
+    first = stub.payload["template"]
+    assert first["id"] and first["name"] == "Kodak"
+    assert first["text"] == "shot on 1970s Kodak film"
+
+    shot_dash.Handler.api_generic_templates(
+        stub, {"name": "Grain", "text": "heavy grain, soft contrast"})
+    assert len(stub.payload["templates"]) == 2
+
+    shot_dash.Handler.api_generic_template_update(
+        stub, {"id": first["id"], "name": "Kodak 1970s",
+               "text": "shot on 1970s Kodak film, warm"})
+    updated = [t for t in stub.payload["templates"] if t["id"] == first["id"]][0]
+    assert updated["name"] == "Kodak 1970s"
+    assert updated["text"] == "shot on 1970s Kodak film, warm"
+
+    shot_dash.Handler.api_generic_template_delete(stub, {"id": first["id"]})
+    assert [t["name"] for t in stub.payload["templates"]] == ["Grain"]
+    assert _api_error(shot_dash.Handler.api_generic_template_delete, stub,
+                      {"id": "nope"}).status == 404
+    assert _api_error(shot_dash.Handler.api_generic_template_update, stub,
+                      {"id": "nope", "name": "x"}).status == 404
+
+    # Validation
+    assert _api_error(shot_dash.Handler.api_generic_templates, stub,
+                      {"name": "", "text": "x"}).status == 400
+    assert _api_error(shot_dash.Handler.api_generic_templates, stub,
+                      {"name": "x", "text": ""}).status == 400
+    assert _api_error(shot_dash.Handler.api_generic_templates, stub,
+                      {"name": "x" * 61, "text": "y"}).status == 400
+    assert _api_error(shot_dash.Handler.api_generic_templates, stub,
+                      {"name": "x", "text": 7}).status == 400
+
+
+def test_build_prompt_fill_body_is_pure():
+    body = shot_dash.build_prompt_fill_body("  1970s Kodak film  ")
+    assert body["model"] == shot_dash.GENERIC_PROMPT_FILL_MODEL
+    assert body["messages"][0]["role"] == "system"
+    assert "ONLY the fragment" in body["messages"][0]["content"]
+    assert body["messages"][1] == {"role": "user",
+                                   "content": "  1970s Kodak film  "}
+
+
+def test_prompt_fill_requires_a_key(monkeypatch):
+    monkeypatch.setattr(shot_dash, "get_openai_key", lambda: "")
+    assert _api_error(shot_dash.generic_prompt_fill, "x").status == 500
+
+
+def test_prompt_fill_parses_and_strips(monkeypatch):
+    monkeypatch.setattr(shot_dash, "get_openai_key", lambda: "k")
+    monkeypatch.setattr(shot_dash, "_generic_http_json",
+                        lambda *a, **k: {"choices": [
+                            {"message": {"content": "  grain, warm  "}}]})
+    assert shot_dash.generic_prompt_fill("x") == "grain, warm"
+
+
+def test_prompt_fill_surfaces_bad_responses(monkeypatch):
+    monkeypatch.setattr(shot_dash, "get_openai_key", lambda: "k")
+    monkeypatch.setattr(shot_dash, "_generic_http_json", lambda *a, **k: {})
+    assert _api_error(shot_dash.generic_prompt_fill, "x").status == 502
+
+
+def _fake_provider(calls):
+    def fake(provider, model_id, prompt, aspect, source_bytes=None,
+             quality="medium", count=1):
+        calls.append(prompt)
+        return [_png(1536, 1024, b"take%d" % len(calls))]
+    return fake
+
+
+def test_generate_appends_addition_and_records_provenance(isolated_generic,
+                                                          monkeypatch):
+    calls = []
+    monkeypatch.setattr(shot_dash, "generic_call_provider",
+                        _fake_provider(calls))
+    stub = _JsonStub()
+    shot_dash.Handler.api_generic_generate(
+        stub, {"prompt": "a lighthouse", "provider": "bfl",
+               "model": "flux-2-pro", "aspect": "landscape",
+               "addition": "  shot on 1970s Kodak film  ",
+               "addition_position": "append"})
+    payload = stub.payload
+    assert calls == ["a lighthouse   shot on 1970s Kodak film  "]
+    assert payload["prompt"] == "a lighthouse   shot on 1970s Kodak film  "
+    assert payload["final_prompt"] == payload["prompt"]
+    assert payload["base_prompt"] == "a lighthouse"
+    assert payload["addition"] == "  shot on 1970s Kodak film  "
+    assert payload["addition_position"] == "append"
+
+    entry = shot_dash.load_generic_index()[0]
+    assert entry["prompt"] == payload["prompt"]
+    assert entry["base_prompt"] == "a lighthouse"
+    assert entry["addition"] == "  shot on 1970s Kodak film  "
+    assert entry["aspect"] == "landscape"
+
+
+def test_generate_prepend_position(isolated_generic, monkeypatch):
+    calls = []
+    monkeypatch.setattr(shot_dash, "generic_call_provider",
+                        _fake_provider(calls))
+    stub = _JsonStub()
+    shot_dash.Handler.api_generic_generate(
+        stub, {"prompt": "a lighthouse", "provider": "bfl",
+               "model": "flux-2-pro", "aspect": "landscape",
+               "addition": "warm", "addition_position": "prepend"})
+    assert calls == ["warm a lighthouse"]
+    assert stub.payload["prompt"] == "warm a lighthouse"
+
+
+def test_generate_empty_addition_is_byte_verbatim(isolated_generic,
+                                                  monkeypatch):
+    calls = []
+    monkeypatch.setattr(shot_dash, "generic_call_provider",
+                        _fake_provider(calls))
+    weird = "  a caf\xe9 at dusk \U0001f3ac\nsecond\tline  "
+    stub = _JsonStub()
+    shot_dash.Handler.api_generic_generate(
+        stub, {"prompt": weird, "provider": "bfl", "model": "flux-2-pro",
+               "aspect": "landscape", "addition": ""})
+    assert calls == [weird]
+    assert stub.payload["prompt"] == weird
+    assert stub.payload["addition"] == ""
+    assert shot_dash.load_generic_index()[0]["prompt"] == weird
+
+
+def test_generate_addition_validation(isolated_generic, monkeypatch):
+    monkeypatch.setattr(shot_dash, "generic_call_provider",
+                        _fake_provider([]))
+    stub = _JsonStub()
+    base = {"prompt": "x", "provider": "bfl", "model": "flux-2-pro",
+            "aspect": "landscape"}
+    assert _api_error(shot_dash.Handler.api_generic_generate, stub,
+                      dict(base, addition=5)).status == 400
+    assert _api_error(
+        shot_dash.Handler.api_generic_generate, stub,
+        dict(base, addition="x" * (shot_dash.GENERIC_MAX_ADDITION + 1))
+    ).status == 400
+    assert _api_error(shot_dash.Handler.api_generic_generate, stub,
+                      dict(base, addition_position="sideways")).status == 400

@@ -58,6 +58,7 @@ import base64
 import csv
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -293,6 +294,276 @@ def generic_size_args(provider, model_id, aspect):
                     ("landscape_4_3", "square_hd", "portrait_4_3")[i]}
         raise ApiError("Unknown FAL model: " + str(model_id))
     raise ApiError("Unknown provider: " + str(provider))
+
+# --- Detailed aspect ratios ------------------------------------------------
+# GENERIC_ASPECTS above stays the legacy wire format for old clients.
+# Everything below is the detailed layer: each model offers only the ratios
+# its own schema accepts, and models whose schema takes free dimensions also
+# accept a custom size. Nothing here ever touches the prompt string.
+
+GENERIC_RATIOS = ("21:9", "2:1", "16:9", "3:2", "4:3", "5:4",
+                  "1:1", "4:5", "3:4", "2:3", "9:16", "9:21")
+
+# Dimension rules per family, read off the live provider schemas:
+#   flux2   BFL FLUX.2 klein/flex/pro/max - width/height integers, min 64;
+#           BFL docs: multiples of 16, up to ~4MP.
+#   pro11   BFL flux-pro-1.1 - multipleOf 32, 256..1440.
+#   openai2 OpenAI gpt-image-2 arbitrary "WxH" - divisible by 16, aspect
+#           between 1:3 and 3:1, max 3840x2160.
+_GENERIC_SIZE_FAMILIES = {
+    "flux2": {"step": 16, "min_side": 64, "max_side": 4096,
+              "max_px": 4 * 1024 * 1024},
+    "pro11": {"step": 32, "min_side": 256, "max_side": 1440, "max_px": None},
+    "openai2": {"step": 16, "min_side": 256, "max_side": 3840,
+                "max_px": 3840 * 2160},
+}
+_GENERIC_TARGET_PX = 1024 * 1024   # aim near 1MP: a click is not a bill
+
+_GENERIC_WH_FAMILY = {
+    "flux-2-klein-4b": "flux2", "flux-2-klein-9b": "flux2",
+    "flux-2-flex": "flux2", "flux-2-pro": "flux2", "flux-2-max": "flux2",
+    "flux-pro-1.1": "pro11", "gpt-image-2": "openai2",
+}
+
+_GENERIC_FAL_IMAGE_SIZES = (
+    ("square_hd", "1:1 square HD", 1024, 1024),
+    ("landscape_4_3", "4:3 landscape", 1024, 768),
+    ("landscape_16_9", "16:9 landscape", 1024, 576),
+    ("portrait_4_3", "3:4 portrait", 768, 1024),
+    ("portrait_16_9", "9:16 portrait", 576, 1024),
+    ("square", "1:1 square (small)", 512, 512),
+)
+_GENERIC_OPENAI_SIZES = (("1:1", "1024x1024"), ("3:2", "1536x1024"),
+                         ("2:3", "1024x1536"))
+_GENERIC_NANO_RATIOS = ("21:9", "16:9", "3:2", "4:3", "5:4", "1:1",
+                        "4:5", "3:4", "2:3", "9:16")
+
+
+def _ratio_pair(value):
+    """'16:9' -> (16.0, 9.0). Decimals allowed ('2.35:1'). ApiError if junk."""
+    parts = str(value or "").strip().split(":")
+    if len(parts) != 2:
+        raise ApiError("Aspect ratio must look like 16:9", 400)
+    try:
+        rw, rh = float(parts[0]), float(parts[1])
+    except ValueError:
+        raise ApiError("Aspect ratio must look like 16:9", 400)
+    if not (rw > 0 and rh > 0):
+        raise ApiError("Aspect ratio must look like 16:9", 400)
+    return rw, rh
+
+
+def _ratio_ints(rw, rh):
+    """Reduce a ratio to the smallest integer pair (2.35:1 -> 47:20)."""
+    if float(rw).is_integer() and float(rh).is_integer():
+        a, b = int(rw), int(rh)
+    else:
+        a, b = int(round(rw * 1000)), int(round(rh * 1000))
+    g = math.gcd(a, b)
+    return a // g, b // g
+
+
+def _fit_ratio(rw, rh, step, min_side, max_side=None, max_px=None,
+               target_px=_GENERIC_TARGET_PX):
+    """Largest legal exact-ratio size nearest ``target_px``.
+
+    Both sides stay exact multiples of ``step`` in the exact ratio asked for,
+    so the provider sees the ratio the user picked rather than a rounded
+    approximation of it.
+    """
+    rw, rh = _ratio_ints(rw, rh)
+    k0 = math.lcm(step // math.gcd(rw, step), step // math.gcd(rh, step))
+    best = None
+    k = k0
+    while k <= 100000:
+        w, h = rw * k, rh * k
+        if max_side is not None and (w > max_side or h > max_side):
+            break
+        if max_px is not None and w * h > max_px:
+            break
+        if w >= min_side and h >= min_side:
+            score = abs(math.log((w * h) / float(target_px)))
+            if best is None or score < best[0]:
+                best = (score, w, h)
+        k += k0
+    if best is None:
+        raise ApiError("No legal %d:%d size fits this model's limits"
+                       % (rw, rh), 400)
+    return best[1], best[2]
+
+
+def _ratio_size(family, ratio):
+    rules = _GENERIC_SIZE_FAMILIES[family]
+    return _fit_ratio(*_ratio_ints(*_ratio_pair(ratio)), **rules)
+
+
+def generic_aspect_options(provider, model_id):
+    """Ordered [{value,label,width,height}] this model may be asked for.
+
+    ``value`` is the token the client sends back; width/height are the pixels
+    the server will request when it computes them itself, else 0.
+    """
+    generic_model_spec(provider, model_id)
+    out = []
+    if provider == "openai":
+        out.append({"value": "auto", "label": "auto (provider default)",
+                    "width": 0, "height": 0})
+        if model_id == "gpt-image-2":
+            for r in GENERIC_RATIOS:
+                w, h = _ratio_size("openai2", r)
+                out.append({"value": r, "label": "%s - %dx%d" % (r, w, h),
+                            "width": w, "height": h})
+            return out
+        for token, size in _GENERIC_OPENAI_SIZES:
+            w, h = (int(x) for x in size.split("x"))
+            out.append({"value": token, "label": "%s - %s" % (token, size),
+                        "width": w, "height": h})
+        return out
+    if provider == "bfl":
+        if model_id in _BFL_RATIO_MODELS:
+            return [{"value": r, "label": r, "width": 0, "height": 0}
+                    for r in GENERIC_RATIOS]
+        family = _GENERIC_WH_FAMILY.get(model_id)
+        if not family:
+            raise ApiError("Unknown BFL model: " + str(model_id))
+        for r in GENERIC_RATIOS:
+            w, h = _ratio_size(family, r)
+            out.append({"value": r, "label": "%s - %dx%d" % (r, w, h),
+                        "width": w, "height": h})
+        return out
+    if provider == "fal":
+        if model_id in _FAL_IMAGE_SIZE_MODELS:
+            for token, label, w, h in _GENERIC_FAL_IMAGE_SIZES:
+                out.append({"value": token, "label": label,
+                            "width": w, "height": h})
+            return out
+        if model_id == "fal-ai/nano-banana-pro":
+            out.append({"value": "auto", "label": "auto (provider default)",
+                        "width": 0, "height": 0})
+            for r in _GENERIC_NANO_RATIOS:
+                out.append({"value": r, "label": r, "width": 0, "height": 0})
+            return out
+        if model_id == "fal-ai/gpt-image-2":
+            out.append({"value": "auto", "label": "auto (provider default)",
+                        "width": 0, "height": 0})
+            for token, label, w, h in _GENERIC_FAL_IMAGE_SIZES:
+                out.append({"value": token, "label": label,
+                            "width": w, "height": h})
+            return out
+        raise ApiError("Unknown FAL model: " + str(model_id))
+    raise ApiError("Unknown provider: " + str(provider))
+
+
+def generic_aspect_custom(provider, model_id):
+    """Custom-input rules for this model, or None when it is enum-only."""
+    generic_model_spec(provider, model_id)
+    if provider == "bfl" and model_id in _BFL_RATIO_MODELS:
+        return {"mode": "ratio", "min": "21:9", "max": "9:21"}
+    if provider == "openai" and model_id == "gpt-image-2":
+        rules = _GENERIC_SIZE_FAMILIES["openai2"]
+    elif provider == "bfl":
+        family = _GENERIC_WH_FAMILY.get(model_id)
+        if not family:
+            return None
+        rules = _GENERIC_SIZE_FAMILIES[family]
+    else:
+        return None
+    return {"mode": "wh", "min": rules["min_side"], "max": rules["max_side"],
+            "step": rules["step"]}
+
+
+def _as_whole_number(value, field):
+    if isinstance(value, str) and value.strip().isdecimal():
+        return int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ApiError("Custom %s must be a whole number" % field, 400)
+    return value
+
+
+def _generic_custom_args(provider, model_id, custom):
+    rule = generic_aspect_custom(provider, model_id)
+    if rule is None:
+        raise ApiError("This model does not accept a custom aspect", 400)
+    if not isinstance(custom, dict):
+        raise ApiError("Custom aspect needs width/height or a ratio", 400)
+    if rule["mode"] == "ratio":
+        ratio = str(custom.get("ratio") or "").strip()
+        rw, rh = _ratio_pair(ratio)
+        if not (9.0 / 21.0 - 1e-9) <= (rw / rh) <= (21.0 / 9.0 + 1e-9):
+            raise ApiError("Aspect ratio must be between 21:9 and 9:21", 400)
+        return {"aspect_ratio": ratio}
+    rules = (_GENERIC_SIZE_FAMILIES["openai2"] if provider == "openai"
+             else _GENERIC_SIZE_FAMILIES[_GENERIC_WH_FAMILY[model_id]])
+    w = _as_whole_number(custom.get("width"), "width")
+    h = _as_whole_number(custom.get("height"), "height")
+    if w % rules["step"] or h % rules["step"]:
+        raise ApiError("Width and height must be multiples of %d"
+                       % rules["step"], 400)
+    if not (rules["min_side"] <= w <= rules["max_side"]
+            and rules["min_side"] <= h <= rules["max_side"]):
+        raise ApiError("Width and height must be between %d and %d"
+                       % (rules["min_side"], rules["max_side"]), 400)
+    if rules["max_px"] and w * h > rules["max_px"]:
+        raise ApiError("Custom size exceeds this model's %d megapixel limit"
+                       % (rules["max_px"] // (1024 * 1024)), 400)
+    if provider == "openai":
+        if not (1.0 / 3.0) <= (w / float(h)) <= 3.0:
+            raise ApiError("Aspect ratio must be between 1:3 and 3:1", 400)
+        return {"size": "%dx%d" % (w, h)}
+    return {"width": w, "height": h}
+
+
+def generic_aspect_args(provider, model_id, aspect, custom=None):
+    """Provider request args for the chosen aspect, legacy names included.
+
+    The three legacy names delegate to generic_size_args() unchanged, so an
+    old client keeps behaving exactly as it did before this layer existed.
+    """
+    generic_model_spec(provider, model_id)
+    token = str(aspect or "").strip()
+    if token == "" or token in GENERIC_ASPECTS:
+        return generic_size_args(provider, model_id, token or "landscape")
+    if token == "auto":
+        return {}
+    if token == "custom":
+        return _generic_custom_args(provider, model_id, custom)
+    if provider == "openai":
+        if model_id == "gpt-image-2":
+            if token not in GENERIC_RATIOS:
+                raise ApiError("Unsupported aspect ratio: " + token, 400)
+            w, h = _ratio_size("openai2", token)
+            return {"size": "%dx%d" % (w, h)}
+        for label, size in _GENERIC_OPENAI_SIZES:
+            if token == label:
+                return {"size": size}
+        raise ApiError("%s supports only 1:1, 3:2 and 2:3" % model_id, 400)
+    if provider == "bfl":
+        if token not in GENERIC_RATIOS:
+            raise ApiError("Unsupported aspect ratio: " + token, 400)
+        if model_id in _BFL_RATIO_MODELS:
+            return {"aspect_ratio": token}
+        family = _GENERIC_WH_FAMILY.get(model_id)
+        if not family:
+            raise ApiError("Unknown BFL model: " + str(model_id))
+        w, h = _ratio_size(family, token)
+        return {"width": w, "height": h}
+    if provider == "fal":
+        if model_id in _FAL_IMAGE_SIZE_MODELS:
+            if token not in [v for v, _l, _w, _h in _GENERIC_FAL_IMAGE_SIZES]:
+                raise ApiError("Unsupported image size: " + token, 400)
+            return {"image_size": token}
+        if model_id == "fal-ai/nano-banana-pro":
+            if token not in _GENERIC_NANO_RATIOS and token != "auto":
+                raise ApiError("Unsupported aspect ratio: " + token, 400)
+            return {"aspect_ratio": token}
+        if model_id == "fal-ai/gpt-image-2":
+            allowed = [v for v, _l, _w, _h in _GENERIC_FAL_IMAGE_SIZES]
+            if token != "auto" and token not in allowed:
+                raise ApiError("Unsupported image size: " + token, 400)
+            return {"image_size": token}
+        raise ApiError("Unknown FAL model: " + str(model_id))
+    raise ApiError("Unknown provider: " + str(provider))
+
 
 
 def generic_model_spec(provider, model_id):
@@ -2610,7 +2881,7 @@ def _multipart_body(fields, files):
 # --- payload builders (pure; unit-tested for prompt byte-identity) ---------
 
 def build_openai_generic_payload(prompt, model_id, aspect,
-                                 quality="medium", count=1):
+                                 quality="medium", count=1, size_args=None):
     """OpenAI text-to-image body. ``prompt`` is passed through untouched.
 
     ``quality`` and ``count`` are separate request parameters: neither is ever
@@ -2618,12 +2889,13 @@ def build_openai_generic_payload(prompt, model_id, aspect,
     """
     body = {"model": model_id, "prompt": prompt, "quality": quality,
             "n": count}
-    body.update(generic_size_args("openai", model_id, aspect))
+    body.update(size_args if size_args is not None
+                else generic_size_args("openai", model_id, aspect))
     return body
 
 
 def build_bfl_generic_payload(prompt, model_id, aspect, source_bytes=None,
-                              quality="medium", count=1):
+                              quality="medium", count=1, size_args=None):
     """BFL body. ``prompt`` is passed through untouched.
 
     flux-2-flex defaults prompt_upsampling to TRUE in its schema, which would
@@ -2634,7 +2906,8 @@ def build_bfl_generic_payload(prompt, model_id, aspect, source_bytes=None,
     parameter, and inventing one would be rejected, so the caller loops.
     """
     body = {"prompt": prompt, "output_format": "png", "safety_tolerance": 2}
-    body.update(generic_size_args("bfl", model_id, aspect))
+    body.update(size_args if size_args is not None
+                else generic_size_args("bfl", model_id, aspect))
     body.update(generic_quality_args("bfl", model_id, quality))
     if model_id == "flux-2-flex":
         body["prompt_upsampling"] = False
@@ -2644,11 +2917,12 @@ def build_bfl_generic_payload(prompt, model_id, aspect, source_bytes=None,
 
 
 def build_fal_generic_payload(prompt, model_id, aspect, source_bytes=None,
-                              quality="medium", count=1):
+                              quality="medium", count=1, size_args=None):
     """FAL queue body. ``prompt`` is passed through untouched."""
     body = {"prompt": prompt, "output_format": "png",
             "enable_safety_checker": False, "num_images": 1}
-    body.update(generic_size_args("fal", model_id, aspect))
+    body.update(size_args if size_args is not None
+                else generic_size_args("fal", model_id, aspect))
     body.update(generic_quality_args("fal", model_id, quality))
     count_arg = generic_count_arg("fal", model_id)
     if count_arg is not None:
@@ -2661,10 +2935,10 @@ def build_fal_generic_payload(prompt, model_id, aspect, source_bytes=None,
 # --- provider calls --------------------------------------------------------
 
 def generic_openai_call(prompt, model_id, aspect, key, source_bytes=None,
-                        quality="medium", count=1):
+                        quality="medium", count=1, size_args=None):
     """Return a list of images — OpenAI batches natively via ``n``."""
     payload = build_openai_generic_payload(prompt, model_id, aspect, quality,
-                                           count)
+                                           count, size_args=size_args)
     if source_bytes is None:
         resp = _generic_http_json(
             "https://api.openai.com/v1/images/generations",
@@ -2719,10 +2993,10 @@ def _generic_openai_bytes(resp):
 
 
 def generic_bfl_call(prompt, model_id, aspect, key, source_bytes=None,
-                     quality="medium", count=1):
+                     quality="medium", count=1, size_args=None):
     """Return a one-image list — no BFL model batches in a single request."""
     payload = build_bfl_generic_payload(prompt, model_id, aspect, source_bytes,
-                                        quality, count)
+                                        quality, count, size_args=size_args)
     headers = {"x-key": key, "Content-Type": "application/json",
                "accept": "application/json"}
     submit = _generic_http_json("https://api.bfl.ai/v1/" + model_id,
@@ -2754,10 +3028,11 @@ def generic_bfl_call(prompt, model_id, aspect, key, source_bytes=None,
 
 
 def generic_fal_call(prompt, model_id, aspect, key, source_bytes=None,
-                     quality="medium", count=1, endpoint_id=None):
+                     quality="medium", count=1, endpoint_id=None,
+                     size_args=None):
     """Return every image the queue job produced, in result order."""
     payload = build_fal_generic_payload(prompt, model_id, aspect, source_bytes,
-                                        quality, count)
+                                        quality, count, size_args=size_args)
     headers = {"Authorization": "Key " + key,
                "Content-Type": "application/json"}
     submit = _generic_http_json(
@@ -2789,7 +3064,8 @@ def generic_fal_call(prompt, model_id, aspect, key, source_bytes=None,
 
 
 def generic_call_provider(provider, model_id, prompt, aspect,
-                          source_bytes=None, quality="medium", count=1):
+                          source_bytes=None, quality="medium", count=1,
+                          size_args=None):
     """Dispatch to one provider. Never falls back to another on failure.
 
     Returns a LIST of images: as many as the model's native batch parameter
@@ -2806,20 +3082,22 @@ def generic_call_provider(provider, model_id, prompt, aspect,
     n = count if generic_native_batch(provider, model_id) else 1
     if provider == "openai":
         return generic_openai_call(prompt, model_id, aspect, key, source_bytes,
-                                   quality, n)
+                                   quality, n, size_args=size_args)
     if provider == "bfl":
         return generic_bfl_call(prompt, model_id, aspect, key, source_bytes,
-                                quality, n)
+                                quality, n, size_args=size_args)
     if provider == "fal":
         # FAL exposes editing under a separate endpoint id.
         endpoint = spec.get("edit_id") if mode == "edit" else model_id
         return generic_fal_call(prompt, model_id, aspect, key, source_bytes,
-                                quality, n, endpoint_id=endpoint)
+                                quality, n, endpoint_id=endpoint,
+                                size_args=size_args)
     raise ApiError("Unknown provider: " + str(provider))
 
 
 def generic_call_provider_batch(provider, model_id, prompt, aspect,
-                                source_bytes=None, quality="medium", count=1):
+                                source_bytes=None, quality="medium", count=1,
+                                size_args=None):
     """Return (images, errors): image bytes produced, error text per failure.
 
     A model with a native batch parameter issues ONE request. A model without
@@ -2832,8 +3110,11 @@ def generic_call_provider_batch(provider, model_id, prompt, aspect,
     images, errors, first_error = [], [], None
     for _ in range(rounds):
         try:
+            # Only pass the override when this request used a detailed aspect;
+            # the legacy names keep the original seven-argument call.
+            extra = {} if size_args is None else {"size_args": size_args}
             got = generic_call_provider(provider, model_id, prompt, aspect,
-                                        source_bytes, quality, count)
+                                        source_bytes, quality, count, **extra)
             images.extend(b for b in got if b)
         except ApiError as e:
             if first_error is None:
@@ -2894,6 +3175,101 @@ def save_generic_index(items):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(items, f, indent=2)
     os.replace(tmp, GENERIC_INDEX_PATH)
+
+
+# -- Generic prompt additions + saved templates -----------------------------
+# A recurring extra fragment the user keeps, plus named templates of those
+# fragments. The fragment is joined to the prompt by ONE space and nothing
+# else; neither string is ever rewritten (see compose_generic_prompt).
+
+GENERIC_PROMPTS_PATH = os.path.join(GENERIC_DIR, "generic_prompts.json")
+GENERIC_MAX_ADDITION = 4000
+GENERIC_MAX_TEMPLATE_NAME = 60
+GENERIC_PROMPT_FILL_MODEL = "gpt-4o-mini"
+GENERIC_PROMPT_FILL_SYSTEM = (
+    "You write fragments for image-generation prompts. Reply with ONLY the "
+    "fragment - no preamble, no quotes, no explanation, no lists. Write one "
+    "dense, comma-separated clause that can be appended to an existing image "
+    "prompt. Never mention the instruction itself.")
+
+
+def compose_generic_prompt(base, addition, position="append"):
+    """Join the prompt and the addition with exactly one space.
+
+    This is the whole operation: no strip, no normalisation, no rewriting of
+    either part. An empty addition returns ``base`` unchanged, so every
+    existing single-prompt caller keeps its byte-for-byte guarantee.
+    """
+    extra = "" if addition is None else str(addition)
+    if extra == "":
+        return base
+    if position == "prepend":
+        return extra + " " + base
+    return base + " " + extra
+
+
+def _generic_prompts_default():
+    return {"addition": "", "position": "append", "templates": []}
+
+
+def load_generic_prompts():
+    try:
+        with open(GENERIC_PROMPTS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return _generic_prompts_default()
+    if not isinstance(data, dict):
+        return _generic_prompts_default()
+    out = _generic_prompts_default()
+    if isinstance(data.get("addition"), str):
+        out["addition"] = data["addition"]
+    if data.get("position") in ("append", "prepend"):
+        out["position"] = data["position"]
+    templates = data.get("templates")
+    if isinstance(templates, list):
+        out["templates"] = [
+            {"id": str(t["id"]), "name": str(t.get("name") or ""),
+             "text": t["text"], "created_at": str(t.get("created_at") or "")}
+            for t in templates
+            if isinstance(t, dict) and t.get("id")
+            and isinstance(t.get("text"), str)]
+    return out
+
+
+def save_generic_prompts(state):
+    """REQUIRES: GENERIC_LOCK held by caller. Atomic tmp + replace."""
+    os.makedirs(GENERIC_DIR, exist_ok=True)
+    tmp = GENERIC_PROMPTS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2)
+    os.replace(tmp, GENERIC_PROMPTS_PATH)
+
+
+def build_prompt_fill_body(instruction):
+    """Request body for the drafting call - pure, so it is testable offline."""
+    return {"model": GENERIC_PROMPT_FILL_MODEL,
+            "messages": [{"role": "system",
+                          "content": GENERIC_PROMPT_FILL_SYSTEM},
+                         {"role": "user", "content": instruction}],
+            "temperature": 0.7}
+
+
+def generic_prompt_fill(instruction):
+    """Draft an addition with the text model. Saves nothing."""
+    key = get_openai_key()
+    if not key:
+        raise ApiError("OpenAI key not found - set OPENAI_API_KEY", 500)
+    resp = _generic_http_json(
+        "https://api.openai.com/v1/chat/completions",
+        data=json.dumps(build_prompt_fill_body(instruction)).encode(),
+        headers={"Authorization": "Bearer " + key,
+                 "Content-Type": "application/json"},
+        timeout=60)
+    try:
+        text = resp["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise ApiError("Unexpected response from the drafting model", 502)
+    return str(text).strip()
 
 
 def append_generic_index(entry):
@@ -3727,6 +4103,8 @@ class Handler(BaseHTTPRequestHandler):
 
         elif path == "/api/generic/list":
             self.api_generic_list()
+        elif path == "/api/generic/prompt-state":
+            self.api_generic_prompt_state()
 
         elif path.startswith("/api/thumb/generic/"):
             name = urllib.parse.unquote(path[len("/api/thumb/generic/"):])
@@ -4614,6 +4992,10 @@ class Handler(BaseHTTPRequestHandler):
                             "modes": list(m["modes"]),
                             "quality_options":
                                 generic_quality_options(pid, m["id"]),
+                            "aspect_options":
+                                generic_aspect_options(pid, m["id"]),
+                            "aspect_custom":
+                                generic_aspect_custom(pid, m["id"]),
                             "native_batch":
                                 generic_native_batch(pid, m["id"]),
                             "max_images": GENERIC_MAX_IMAGES}
@@ -4621,6 +5003,7 @@ class Handler(BaseHTTPRequestHandler):
             })
         self._json({"providers": providers,
                     "qualities": list(GENERIC_QUALITIES),
+                    "ratios": list(GENERIC_RATIOS),
                     "max_images": GENERIC_MAX_IMAGES})
 
     def api_generic_list(self):
@@ -4668,15 +5051,29 @@ class Handler(BaseHTTPRequestHandler):
         # The prompt is read once and forwarded unchanged: no strip(), no
         # normalization, no suffix. Only the emptiness CHECK is whitespace
         # tolerant, so " " alone is still rejected.
-        prompt = data.get("prompt")
-        if not isinstance(prompt, str) or not prompt.strip():
+        base_prompt = data.get("prompt")
+        if not isinstance(base_prompt, str) or not base_prompt.strip():
             raise ApiError("A prompt is required")
         provider = str(data.get("provider") or "").strip()
         model_id = str(data.get("model") or "").strip()
-        aspect = str(data.get("aspect") or "landscape").strip().lower()
-        if aspect not in GENERIC_ASPECTS:
-            raise ApiError("Aspect must be one of: "
-                           + ", ".join(GENERIC_ASPECTS))
+        # Aspect is a legacy name, a per-model token from
+        # /api/generic/providers, or "custom" with explicit dimensions.
+        # generic_aspect_args() is the only thing that turns it into args.
+        aspect = str(data.get("aspect") or "landscape").strip()
+        size_args = generic_aspect_args(provider, model_id, aspect,
+                                        data.get("custom"))
+        # Recurring additions: two user-supplied strings joined by one space.
+        # The base prompt itself is never rewritten - compose_generic_prompt.
+        addition = data.get("addition")
+        if addition is not None and not isinstance(addition, str):
+            raise ApiError("Additions must be text", 400)
+        if isinstance(addition, str) and len(addition) > GENERIC_MAX_ADDITION:
+            raise ApiError("Additions are limited to %d characters"
+                           % GENERIC_MAX_ADDITION, 400)
+        position = str(data.get("addition_position") or "append").strip().lower()
+        if position not in ("append", "prepend"):
+            raise ApiError("Addition position must be append or prepend", 400)
+        prompt = compose_generic_prompt(base_prompt, addition, position)
         # Quality and batch size are separate request parameters — they are
         # never expressed as words appended to the prompt.
         quality = generic_parse_quality(data.get("quality"))
@@ -4701,8 +5098,12 @@ class Handler(BaseHTTPRequestHandler):
         mode = "edit" if source_bytes is not None else "generate"
 
         started = time.time()
+        # Legacy aspect names go through the untouched generic_size_args()
+        # path, so an old caller sees exactly the behaviour it always had.
+        batch_args = None if aspect in GENERIC_ASPECTS else size_args
         images, errors = generic_call_provider_batch(
-            provider, model_id, prompt, aspect, source_bytes, quality, count)
+            provider, model_id, prompt, aspect, source_bytes, quality, count,
+            size_args=batch_args)
         elapsed = round(time.time() - started, 2)
         if not images:
             raise ApiError("%s returned an empty image" % spec["label"], 502)
@@ -4727,7 +5128,12 @@ class Handler(BaseHTTPRequestHandler):
                 "file": out_name,
                 "url": "api/generic/file/" + out_name,
                 "thumb_url": "api/thumb/generic/" + out_name,
-                "prompt": prompt,      # echoed verbatim, never re-serialized
+                "prompt": prompt,      # exactly what the provider received
+                "base_prompt": base_prompt,
+                "addition": addition or "",
+                "addition_position": position,
+                "aspect": aspect,
+                "aspect_args": size_args,
                 "provider": provider,
                 "model": model_id,
                 "mode": mode,
@@ -4754,7 +5160,111 @@ class Handler(BaseHTTPRequestHandler):
                     "thumb_url": items[0]["thumb_url"],
                     "provider": provider, "model": model_id, "mode": mode,
                     "prompt": prompt,
+                    "final_prompt": prompt,
+                    "base_prompt": base_prompt,
+                    "addition": addition or "",
+                    "addition_position": position,
+                    "aspect": aspect,
+                    "aspect_args": size_args,
                     "size_kb": len(images[0]) // 1024})
+
+    def api_generic_prompt_state(self, data=None):
+        """GET returns the saved addition + templates; POST updates them."""
+        if data is None:
+            with GENERIC_LOCK:
+                state = load_generic_prompts()
+            self._json(state)
+            return
+        with GENERIC_LOCK:
+            state = load_generic_prompts()
+            if "addition" in data:
+                addition = data.get("addition")
+                if not isinstance(addition, str):
+                    raise ApiError("Additions must be text", 400)
+                if len(addition) > GENERIC_MAX_ADDITION:
+                    raise ApiError("Additions are limited to %d characters"
+                                   % GENERIC_MAX_ADDITION, 400)
+                state["addition"] = addition
+            if "position" in data:
+                position = str(data.get("position") or "").strip().lower()
+                if position not in ("append", "prepend"):
+                    raise ApiError("Position must be append or prepend", 400)
+                state["position"] = position
+            save_generic_prompts(state)
+        self._json(state)
+
+    def api_generic_templates(self, data):
+        """Save the current fragment as a named template."""
+        name = str(data.get("name") or "").strip()
+        text = data.get("text")
+        if not name:
+            raise ApiError("A template name is required", 400)
+        if len(name) > GENERIC_MAX_TEMPLATE_NAME:
+            raise ApiError("Template names are limited to %d characters"
+                           % GENERIC_MAX_TEMPLATE_NAME, 400)
+        if not isinstance(text, str) or not text:
+            raise ApiError("Template text is required", 400)
+        if len(text) > GENERIC_MAX_ADDITION:
+            raise ApiError("Template text is limited to %d characters"
+                           % GENERIC_MAX_ADDITION, 400)
+        with GENERIC_LOCK:
+            state = load_generic_prompts()
+            template = {"id": uuid.uuid4().hex[:12], "name": name,
+                        "text": text,
+                        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            state["templates"].append(template)
+            save_generic_prompts(state)
+        self._json({"ok": True, "template": template,
+                    "templates": state["templates"]})
+
+    def api_generic_template_delete(self, data):
+        template_id = str(data.get("id") or "").strip()
+        with GENERIC_LOCK:
+            state = load_generic_prompts()
+            kept = [t for t in state["templates"]
+                    if t.get("id") != template_id]
+            if len(kept) == len(state["templates"]):
+                raise ApiError("No such template", 404)
+            state["templates"] = kept
+            save_generic_prompts(state)
+        self._json({"ok": True, "templates": state["templates"]})
+
+    def api_generic_template_update(self, data):
+        template_id = str(data.get("id") or "").strip()
+        with GENERIC_LOCK:
+            state = load_generic_prompts()
+            template = None
+            for candidate in state["templates"]:
+                if candidate.get("id") == template_id:
+                    template = candidate
+                    break
+            if template is None:
+                raise ApiError("No such template", 404)
+            if "name" in data:
+                name = str(data.get("name") or "").strip()
+                if not name or len(name) > GENERIC_MAX_TEMPLATE_NAME:
+                    raise ApiError("Template name must be 1..%d characters"
+                                   % GENERIC_MAX_TEMPLATE_NAME, 400)
+                template["name"] = name
+            if "text" in data:
+                text = data.get("text")
+                if (not isinstance(text, str) or not text
+                        or len(text) > GENERIC_MAX_ADDITION):
+                    raise ApiError("Template text must be 1..%d characters"
+                                   % GENERIC_MAX_ADDITION, 400)
+                template["text"] = text
+            save_generic_prompts(state)
+        self._json({"ok": True, "template": template,
+                    "templates": state["templates"]})
+
+    def api_generic_prompt_fill(self, data):
+        """Draft a fragment with the text model; saves nothing."""
+        instruction = data.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip():
+            raise ApiError("Describe the addition you want", 400)
+        if len(instruction) > 1000:
+            raise ApiError("Instruction is limited to 1000 characters", 400)
+        self._json({"ok": True, "text": generic_prompt_fill(instruction)})
 
     def api_generic_delete(self, data):
         """Delete a generic image and its index entry.
@@ -5158,6 +5668,11 @@ Handler.POST_ROUTES = {
     "/api/generic/upload": Handler.api_generic_upload,
     "/api/generic/generate": Handler.api_generic_generate,
     "/api/generic/delete": Handler.api_generic_delete,
+    "/api/generic/prompt-state": Handler.api_generic_prompt_state,
+    "/api/generic/templates": Handler.api_generic_templates,
+    "/api/generic/templates/delete": Handler.api_generic_template_delete,
+    "/api/generic/templates/update": Handler.api_generic_template_update,
+    "/api/generic/prompt-fill": Handler.api_generic_prompt_fill,
     "/api/project_create": Handler.api_project_create,
     "/api/project_switch": Handler.api_project_switch,
     "/api/project_update": Handler.api_project_update,
