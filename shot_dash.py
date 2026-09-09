@@ -134,6 +134,18 @@ IMAGE_MODELS = {
         "edit_url": "https://api.openai.com/v1/images/edits",
         "size": "2560x1072",
     },
+    "gpt-image-2.5-sunburst": {
+        "label": "GPT Image 2.5 Sunburst",
+        "generate_url": "https://api.openai.com/v1/images/generations",
+        "edit_url": "https://api.openai.com/v1/images/edits",
+        "size": "2560x1072",
+    },
+    "gpt-image-2.5-flare": {
+        "label": "GPT Image 2.5 Flare",
+        "generate_url": "https://api.openai.com/v1/images/generations",
+        "edit_url": "https://api.openai.com/v1/images/edits",
+        "size": "2560x1072",
+    },
     "gpt-image-1": {
         "label": "GPT Image 1",
         "generate_url": "https://api.openai.com/v1/images/generations",
@@ -157,6 +169,10 @@ DEFAULT_MODEL = "gpt-image-2"
 GENERIC_PROVIDERS = {
     "openai": {"label": "OpenAI", "key_env": "OPENAI_API_KEY", "models": [
         {"id": "gpt-image-2", "label": "GPT Image 2",
+         "modes": ["generate", "edit"]},
+        {"id": "gpt-image-2.5-sunburst", "label": "GPT Image 2.5 Sunburst",
+         "modes": ["generate", "edit"]},
+        {"id": "gpt-image-2.5-flare", "label": "GPT Image 2.5 Flare",
          "modes": ["generate", "edit"]},
         {"id": "gpt-image-1", "label": "GPT Image 1",
          "modes": ["generate", "edit"]},
@@ -308,8 +324,8 @@ GENERIC_RATIOS = ("21:9", "2:1", "16:9", "3:2", "4:3", "5:4",
 #   flux2   BFL FLUX.2 klein/flex/pro/max - width/height integers, min 64;
 #           BFL docs: multiples of 16, up to ~4MP.
 #   pro11   BFL flux-pro-1.1 - multipleOf 32, 256..1440.
-#   openai2 OpenAI gpt-image-2 arbitrary "WxH" - divisible by 16, aspect
-#           between 1:3 and 3:1, max 3840x2160.
+#   openai2 OpenAI gpt-image-2 / 2.5 arbitrary "WxH" - divisible by 16,
+#           aspect between 1:3 and 3:1, max 3840x2160.
 _GENERIC_SIZE_FAMILIES = {
     "flux2": {"step": 16, "min_side": 64, "max_side": 4096,
               "max_px": 4 * 1024 * 1024},
@@ -323,7 +339,15 @@ _GENERIC_WH_FAMILY = {
     "flux-2-klein-4b": "flux2", "flux-2-klein-9b": "flux2",
     "flux-2-flex": "flux2", "flux-2-pro": "flux2", "flux-2-max": "flux2",
     "flux-pro-1.1": "pro11", "gpt-image-2": "openai2",
+    "gpt-image-2.5-sunburst": "openai2", "gpt-image-2.5-flare": "openai2",
 }
+
+# OpenAI models sharing gpt-image-2's dimension schema: arbitrary "WxH"
+# (multiples of 16, edges <= 3840, aspect between 1:3 and 3:1). GPT Image 2.5
+# Sunburst and Flare keep gpt-image-2's size rules per the image generation
+# guide, so they join the same detailed-ratio + custom-size code paths.
+_OPENAI_CUSTOM_SIZE_MODELS = frozenset(
+    {"gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare"})
 
 _GENERIC_FAL_IMAGE_SIZES = (
     ("square_hd", "1:1 square HD", 1024, 1024),
@@ -408,7 +432,7 @@ def generic_aspect_options(provider, model_id):
     if provider == "openai":
         out.append({"value": "auto", "label": "auto (provider default)",
                     "width": 0, "height": 0})
-        if model_id == "gpt-image-2":
+        if model_id in _OPENAI_CUSTOM_SIZE_MODELS:
             for r in GENERIC_RATIOS:
                 w, h = _ratio_size("openai2", r)
                 out.append({"value": r, "label": "%s - %dx%d" % (r, w, h),
@@ -459,7 +483,7 @@ def generic_aspect_custom(provider, model_id):
     generic_model_spec(provider, model_id)
     if provider == "bfl" and model_id in _BFL_RATIO_MODELS:
         return {"mode": "ratio", "min": "21:9", "max": "9:21"}
-    if provider == "openai" and model_id == "gpt-image-2":
+    if provider == "openai" and model_id in _OPENAI_CUSTOM_SIZE_MODELS:
         rules = _GENERIC_SIZE_FAMILIES["openai2"]
     elif provider == "bfl":
         family = _GENERIC_WH_FAMILY.get(model_id)
@@ -533,7 +557,7 @@ def generic_aspect_args(provider, model_id, aspect, custom=None):
     if token == "custom":
         return _generic_custom_args(provider, model_id, custom)
     if provider == "openai":
-        if model_id == "gpt-image-2":
+        if model_id in _OPENAI_CUSTOM_SIZE_MODELS:
             if token not in GENERIC_RATIOS:
                 raise ApiError("Unsupported aspect ratio: " + token, 400)
             w, h = _ratio_size("openai2", token)

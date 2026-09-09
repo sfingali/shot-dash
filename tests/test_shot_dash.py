@@ -1064,6 +1064,12 @@ GENERIC_PROMPT_SAMPLES = [
 GENERIC_SIZE_EXPECTED = {
     ("openai", "gpt-image-2"): ({"size": "1536x1024"}, {"size": "1024x1024"},
                                 {"size": "1024x1536"}),
+    ("openai", "gpt-image-2.5-sunburst"): ({"size": "1536x1024"},
+                                          {"size": "1024x1024"},
+                                          {"size": "1024x1536"}),
+    ("openai", "gpt-image-2.5-flare"): ({"size": "1536x1024"},
+                                       {"size": "1024x1024"},
+                                       {"size": "1024x1536"}),
     ("openai", "gpt-image-1"): ({"size": "1536x1024"}, {"size": "1024x1024"},
                                 {"size": "1024x1536"}),
     ("bfl", "flux-2-klein-4b"): ({"width": 1536, "height": 1024},
@@ -1419,6 +1425,8 @@ def test_generic_model_spec_lookup_and_edit_mode_rejection():
 _ALL_QUALITIES = ["auto", "low", "medium", "high"]
 GENERIC_QUALITY_EXPECTED = {
     ("openai", "gpt-image-2"): _ALL_QUALITIES,
+    ("openai", "gpt-image-2.5-sunburst"): _ALL_QUALITIES,
+    ("openai", "gpt-image-2.5-flare"): _ALL_QUALITIES,
     ("openai", "gpt-image-1"): _ALL_QUALITIES,
     ("bfl", "flux-2-klein-4b"): [],
     ("bfl", "flux-2-klein-9b"): [],
@@ -1438,6 +1446,8 @@ GENERIC_QUALITY_EXPECTED = {
 # (provider, model) -> native batch parameter name, or None.
 GENERIC_COUNT_ARG_EXPECTED = {
     ("openai", "gpt-image-2"): "n",
+    ("openai", "gpt-image-2.5-sunburst"): "n",
+    ("openai", "gpt-image-2.5-flare"): "n",
     ("openai", "gpt-image-1"): "n",
     ("bfl", "flux-2-klein-4b"): None,
     ("bfl", "flux-2-klein-9b"): None,
