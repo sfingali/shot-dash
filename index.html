@@ -3542,13 +3542,15 @@ function refCard(fn, opts){
   const cat = fn.split('/').slice(0, -1).join('/');
   let acts = '';
   if (opts.mode === 'bin' || opts.mode === 'archived'){
-    acts = '<button data-refrestore="' + escA(fn) + '" title="Restore" aria-label="Restore">↩</button>';
+    acts = '<button data-refrestore="' + escA(fn) + '" title="Restore" aria-label="Restore">↩</button>' +
+      '<button data-pres="' + escA(fn) + '" title="Add to presentation" aria-label="Add to presentation">▣</button>';
   } else {
     acts = '<button data-edit="' + escA(fn) + '" title="Image-to-image edit" aria-label="Edit image">✎</button>' +
       '<button data-var="' + escA(fn) + '" title="Generate variations from same prompt" aria-label="Generate variations">🔄</button>' +
       '<button data-desc="' + escA(fn) + '" title="Describe with GPT-4o vision" aria-label="Describe image">📋</button>' +
       '<button data-move="' + escA(fn) + '" title="Move to another category" aria-label="Move to category">→</button>' +
       '<button data-arch="' + escA(fn) + '" title="Archive" aria-label="Archive">⬇</button>' +
+      '<button data-pres="' + escA(fn) + '" title="Add to presentation" aria-label="Add to presentation">▣</button>' +
       '<button class="del" data-del="' + escA(fn) + '" title="Move to bin" aria-label="Move to bin">×</button>';
   }
   // lazy cards defer <img> creation entirely — a same-size placeholder sits in
@@ -3664,6 +3666,7 @@ $('refsGrid').addEventListener('click', async e => {
   const edit = e.target.closest('[data-edit]');
   const vr = e.target.closest('[data-var]');
   const desc = e.target.closest('[data-desc]');
+  const pres = e.target.closest('[data-pres]');
   const dval = e.target.closest('[data-dfield]');
   const dcat = e.target.closest('[data-desccat]');
   const view = e.target.closest('[data-view]');
@@ -3700,6 +3703,8 @@ $('refsGrid').addEventListener('click', async e => {
       showRefVariations(vr.getAttribute('data-var'));
     } else if (desc){
       describeRef(desc.getAttribute('data-desc'));
+    } else if (pres){
+      openPresentationPicker([{file: pres.getAttribute('data-pres'), kind: 'ref'}]);
     } else if (dcat){
       S.descCat = dcat.getAttribute('data-desccat');
       renderDescPanel();
@@ -4710,7 +4715,8 @@ function renderPresentations(){
   }
   items.innerHTML = '<div class="pres-sheet">' + (p.items || []).map((item, i) => {
     const file = item.file || '';
-    const src = 'api/thumb/frame/' + encodeURIComponent(file);
+    const kind = item.kind || 'frame';
+    const src = 'api/thumb/' + (kind === 'ref' ? 'ref' : kind === 'generic' ? 'generic' : 'frame') + '/' + encodeURIComponent(file);
     const name = file.split('/').pop() || file;
     return '<div class="pres-item">' +
       '<img loading="lazy" src="' + escA(src) + '" alt="' + escA(name) + '">' +
@@ -4733,9 +4739,13 @@ function presentationFilesFromSelection(){
   return [...new Set(keys.map(k => shotByKey(k)).filter(Boolean).map(x => x.shot._frame_file).filter(Boolean))];
 }
 function openPresentationPicker(files){
-  files = [...new Set(files || [])].filter(Boolean);
-  if (!files.length) return toast('Select a storyboard with a frame first', {error: true});
-  S.pendingPresentationFiles = files;
+  const seen = new Set();
+  const items = (files || []).map(item => typeof item === 'string'
+    ? {file: item, kind: 'frame'}
+    : {file: item && item.file, kind: item && item.kind || 'frame'})
+    .filter(item => item.file && !seen.has(item.kind + '\u0000' + item.file) && seen.add(item.kind + '\u0000' + item.file));
+  if (!items.length) return toast('Select an image first', {error: true});
+  S.pendingPresentationFiles = items;
   $('presPickList').innerHTML = S.presentations.length
     ? S.presentations.map(p => '<button class="btn pres-pick" data-act="addPresPick" data-pres-id="' + escA(p.id) + '"><span>' + esc(p.name) + '</span><span class="count">' + (p.items || []).length + ' items</span></button>').join('')
     : '<div class="empty-state">No presentations yet — create one below</div>';
@@ -4743,10 +4753,18 @@ function openPresentationPicker(files){
   openModal('presPickModal');
 }
 async function addFilesToPresentation(id, files){
-  await api('api/presentations/add', {id, files, kind: 'frame'});
+  const byKind = new Map();
+  for (const item of files){
+    const kind = item.kind || 'frame';
+    const list = byKind.get(kind) || [];
+    list.push(item.file || item);
+    byKind.set(kind, list);
+  }
+  await Promise.all([...byKind].map(([kind, kindFiles]) =>
+    api('api/presentations/add', {id, files: kindFiles, kind})));
   closeModal('presPickModal');
   await fetchPresentations();
-  toast(files.length + ' frame' + (files.length === 1 ? '' : 's') + ' added to presentation');
+  toast(files.length + ' item' + (files.length === 1 ? '' : 's') + ' added to presentation');
 }
 async function createPresentation(name){
   const d = await api('api/presentations', {name});
@@ -5557,6 +5575,7 @@ function genericCard(it){
     '</div>' +
     '<div class="gc-acts">' +
       '<button data-gact="useSource" title="Use this image as the edit source">⤴ Use as source</button>' +
+      '<button data-gact="pres" title="Add to presentation">▣ Add to presentation</button>' +
       '<button data-gact="download" title="Download the full-size image">⤓ Download</button>' +
       '<button class="del" data-gact="delete" title="Delete this image">× Delete</button>' +
     '</div>' +
@@ -5606,6 +5625,9 @@ $('genericGallery').addEventListener('click', async e => {
       renderGenericModels();
       $('genericPrompt').focus();
       toast('Using ' + item.file + ' as the edit source');
+    } else if (act === 'pres'){
+      if (!item) return;
+      openPresentationPicker([{file: item.file, kind: 'generic'}]);
     } else if (act === 'download'){
       if (!item) return;
       const a = document.createElement('a');
