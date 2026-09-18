@@ -165,6 +165,25 @@ td.sl-sel .btn:hover{color:var(--red)}
 
 /* ============ Refs + archive cards ============ */
 .cards{flex:1;overflow:auto;padding:var(--s4);align-content:flex-start}
+.pres-layout{display:flex;flex:1;min-height:0}
+.pres-list{width:250px;flex-shrink:0;overflow:auto;border-right:1px solid var(--border);padding:var(--s3)}
+.pres-list-row{display:flex;align-items:center;gap:var(--s2);padding:var(--s2) var(--s3);border:1px solid transparent;border-radius:var(--r1);cursor:pointer}
+.pres-list-row:hover{background:var(--surface-2)}
+.pres-list-row.active{background:var(--accent-dim);border-color:var(--border);color:var(--accent)}
+.pres-list-row .pres-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pres-list-row .count{font-size:11px}
+.pres-items{flex:1;overflow:auto;padding:var(--s4)}
+.pres-sheet{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:var(--s4)}
+.pres-item{min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--r2);padding:var(--s2);display:flex;flex-direction:column;gap:var(--s2)}
+.pres-item img{width:100%;aspect-ratio:16/9;object-fit:cover;background:#000;border-radius:var(--r1);border:1px solid var(--border)}
+.pres-item .pres-file{font:11px var(--mono);color:var(--text-dim);word-break:break-all}
+.pres-item .pres-caption{width:100%;background:var(--surface-3);color:var(--text);border:1px solid var(--border);border-radius:var(--r1);padding:4px 6px;font:12px inherit}
+.pres-item .pres-actions{display:flex;gap:var(--s1);align-items:center}
+.pres-item .pres-actions .spacer{flex:1}
+.pres-item .pres-actions .btn{padding:2px 7px;font-size:11px}
+.pres-pick{display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;margin-bottom:var(--s2)}
+.pres-pick .count{color:var(--text-faint)}
+.pres-modal-list{max-height:300px;overflow:auto;margin-bottom:var(--s3)}
 .ref-cat{margin-bottom:var(--s4)}
 .ref-cat h3{color:var(--accent);font-size:12px;text-transform:uppercase;letter-spacing:.1em;margin-bottom:var(--s2)}
 .ref-cat h3 .n{color:var(--text-faint);font-weight:400;margin-left:var(--s1)}
@@ -502,6 +521,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
     <button class="tab" data-tab="consistency" id="tabBtnConsistency">Consistency</button>
     <button class="tab" data-tab="archive" id="tabBtnArchive">Archive <span class="n" id="archCount"></span></button>
     <button class="tab" data-tab="generic" id="tabBtnGeneric">Generic <span class="n" id="genericCount"></span></button>
+    <button class="tab" data-tab="presentations" id="tabBtnPresentations">Presentations <span class="n" id="presCount"></span></button>
   </div>
   <div class="proj">
     <select id="projectSel" class="select" title="Active project"></select>
@@ -537,6 +557,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       <button class="btn btn-accent" data-act="genAll" id="genAllBtn">⚡ Generate All</button>
       <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
       <button class="btn" data-act="syncShotlist" title="Create shotlist rows for storyboards that have none">&#8645; Sync to Shotlist</button>
+      <button class="btn" data-act="addSelectedPres">+ Add to presentation</button>
       <select id="exportSel" class="select" title="Export data">
         <option value="">Export&hellip;</option>
         <option value="shots|csv">Storyboards &mdash; CSV</option>
@@ -576,6 +597,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
           <select id="genModelSel" class="select" title="Image model for this generation only" aria-label="Image model for this generation"></select>
           <span class="count" id="genCost" title="Estimated cost per generation"></span>
           <button id="editBtn" class="btn" data-act="editImg" title="Edit image (e)">&#9998; Edit image</button>
+          <button class="btn" data-act="addToPres">+ Presentation</button>
           <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
           <select id="statusSelect" class="select" title="Set status (a to approve)">
             <option value="">Set status&hellip;</option>
@@ -590,6 +612,22 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
         </div>
         <div id="viewerInfo"></div>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- PRESENTATIONS TAB -->
+<div id="tabPresentations" class="content">
+  <div class="col">
+    <div class="toolbar">
+      <button class="btn btn-accent" data-act="newPresentation">+ New presentation</button>
+      <button class="btn" data-act="renamePresentation">Rename</button>
+      <button class="btn btn-danger" data-act="deletePresentation">Delete</button>
+      <span class="spacer"></span><span class="count" id="presSummary"></span>
+    </div>
+    <div class="pres-layout">
+      <div class="pres-list" id="presList"></div>
+      <div class="pres-items" id="presItems"><div class="empty-state"><div class="big">No presentations yet — create one</div></div></div>
     </div>
   </div>
 </div>
@@ -1037,6 +1075,18 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 </div>
 </div>
 
+<div class="modal" id="presPickModal">
+<div class="modal-inner">
+<h3>Add to presentation</h3>
+<div class="pres-modal-list" id="presPickList"></div>
+<div class="field"><label for="presNewName">New presentation</label><input id="presNewName" placeholder="Presentation name"></div>
+<div class="modal-foot">
+  <button class="btn" data-act="close" data-modal="presPickModal">Cancel</button>
+  <button class="btn btn-accent" data-act="createPresAndAdd">Create and add</button>
+</div>
+</div>
+</div>
+
 <div class="modal" id="confirmModal">
 <div class="modal-inner">
 <h3 id="confirmTitle">Are you sure?</h3>
@@ -1221,6 +1271,9 @@ const S = {
   heroEditId: null,
   shotKeys: [],         // unique key per S.shots row (dedupes duplicate output_file)
   sceneThumbs: {},      // scene_number -> first frame thumb url (O(1) shotlist lookup)
+  presentations: [],
+  selectedPresentationId: null,
+  pendingPresentationFiles: [],
 };
 const $ = id => document.getElementById(id);
 const DEFAULT_IMAGE_MODEL = 'gpt-image-2';
@@ -1753,7 +1806,7 @@ async function resumeDurableJob(job){
 }
 
 /* ============ Tabs ============ */
-const TABS = ['shots','refs','shotlist','costs','consistency','archive','generic'];
+const TABS = ['shots','refs','shotlist','costs','consistency','archive','generic','presentations'];
 function switchTab(t){
   if (!TABS.includes(t)) return;
   TABS.forEach(x => {
@@ -1767,6 +1820,7 @@ function switchTab(t){
   if (t === 'consistency') renderConsistency();
   if (t === 'archive') renderArchive();
   if (t === 'generic') fetchGenericGallery();
+  if (t === 'presentations'){ renderPresentations(); fetchPresentations(); }
 }
 
 /* ============ Data ============ */
@@ -1906,6 +1960,7 @@ async function fetchShots(){
   for (const s of S.shots){
     const fn = s.output_file || '';
     const rel = frames[fn] || framesLower[fn.toLowerCase()];
+    s._frame_file = rel || null;
     s._frame_url = rel ? 'api/thumb/frame/' + encodeURIComponent(rel) : null;      // 200px — grid + version strip
     s._preview_url = rel ? 'api/preview/frame/' + encodeURIComponent(rel) : null;  // 600px — viewer panel
     s._full_url = rel ? 'api/frame/' + encodeURIComponent(rel) : null;             // original — lightbox
@@ -1926,6 +1981,14 @@ async function fetchShots(){
   renderArchive();
   updateBadges();
   if ($('tabConsistency').classList.contains('active')) renderConsistency();
+}
+async function fetchPresentations(){
+  const d = await api('api/presentations');
+  S.presentations = d.presentations || [];
+  if (!S.selectedPresentationId || !S.presentations.some(p => p.id === S.selectedPresentationId))
+    S.selectedPresentationId = S.presentations[0] ? S.presentations[0].id : null;
+  updatePresentationBadge();
+  renderPresentations();
 }
 async function fetchRefs(){
   const [refs, arch, cats, heroes] = await Promise.all([
@@ -2037,7 +2100,7 @@ async function fetchCosts(){
 }
 function refreshData(){
   fetchCosts();
-  return Promise.all([fetchShots(), fetchRefs(), fetchShotlist()]).then(() => {
+  return Promise.all([fetchShots(), fetchRefs(), fetchShotlist(), fetchPresentations()]).then(() => {
     if (S.selectedKey && shotByKey(S.selectedKey)) selectShot(S.selectedKey, true);
     else clearViewer();
   }).catch(e => toast(e.message, {error: true}));
@@ -2067,6 +2130,7 @@ function updateBadges(){
   $('slCount').textContent = S.shotlist.length || '';
   $('archCount').textContent = archTotal || '';
   $('heroCount').textContent = S.heroes.filter(h => !h.archived).length || '';
+  updatePresentationBadge();
 }
 
 /* ============ Project actions ============ */
@@ -4601,6 +4665,110 @@ $('promptInput').addEventListener('keydown', e => {
   if (e.key === 'Enter'){ e.preventDefault(); settlePrompt($('promptInput').value); }
 });
 
+/* ============ Presentations ============ */
+function updatePresentationBadge(){
+  const n = S.presentations.length;
+  $('presCount').textContent = n || '';
+  $('presSummary').textContent = n ? n + ' presentation' + (n === 1 ? '' : 's') : '';
+}
+function selectedPresentation(){
+  return S.presentations.find(p => p.id === S.selectedPresentationId) || null;
+}
+function renderPresentations(){
+  updatePresentationBadge();
+  const list = $('presList'), items = $('presItems');
+  if (!list || !items) return;
+  if (!S.presentations.length){
+    list.innerHTML = '<div class="empty-state">No presentations yet — create one</div>';
+    items.innerHTML = '<div class="empty-state"><div class="big">No presentations yet — create one</div></div>';
+    return;
+  }
+  list.innerHTML = S.presentations.map(p =>
+    '<div class="pres-list-row' + (p.id === S.selectedPresentationId ? ' active' : '') +
+    '" data-act="selectPresentation" data-pres-id="' + escA(p.id) + '">' +
+    '<span class="pres-name">' + esc(p.name) + '</span><span class="count">' +
+    (p.items || []).length + '</span></div>').join('');
+  const p = selectedPresentation();
+  if (!p || !(p.items || []).length){
+    items.innerHTML = '<div class="empty-state"><div class="big">This presentation is empty — add a storyboard frame</div></div>';
+    return;
+  }
+  items.innerHTML = '<div class="pres-sheet">' + (p.items || []).map((item, i) => {
+    const file = item.file || '';
+    const src = 'api/thumb/frame/' + encodeURIComponent(file);
+    const name = file.split('/').pop() || file;
+    return '<div class="pres-item">' +
+      '<img loading="lazy" src="' + escA(src) + '" alt="' + escA(name) + '">' +
+      '<div class="pres-file" title="' + escA(file) + '">' + esc(name) + '</div>' +
+      '<input class="pres-caption" data-pres-file="' + escA(file) + '" value="' + escA(item.caption || '') + '" placeholder="Caption">' +
+      '<div class="pres-actions">' +
+      '<button class="btn" data-act="presMoveLeft" data-pres-file="' + escA(file) + '"' + (i ? '' : ' disabled') + ' aria-label="Move left">←</button>' +
+      '<button class="btn" data-act="presMoveRight" data-pres-file="' + escA(file) + '"' + (i === p.items.length - 1 ? ' disabled' : '') + ' aria-label="Move right">→</button>' +
+      '<span class="spacer"></span><button class="btn btn-danger" data-act="presRemove" data-pres-file="' + escA(file) + '" aria-label="Remove">×</button>' +
+      '</div></div>';
+  }).join('') + '</div>';
+}
+function presentationFiles(){
+  const p = selectedPresentation();
+  return p ? (p.items || []).map(item => item.file) : [];
+}
+function presentationFilesFromSelection(){
+  const keys = S.selectedKeys.size ? [...S.selectedKeys] : (S.selectedKey ? [S.selectedKey] : []);
+  return [...new Set(keys.map(k => shotByKey(k)).filter(Boolean).map(x => x.shot._frame_file).filter(Boolean))];
+}
+function openPresentationPicker(files){
+  files = [...new Set(files || [])].filter(Boolean);
+  if (!files.length) return toast('Select a storyboard with a frame first', {error: true});
+  S.pendingPresentationFiles = files;
+  $('presPickList').innerHTML = S.presentations.length
+    ? S.presentations.map(p => '<button class="btn pres-pick" data-act="addPresPick" data-pres-id="' + escA(p.id) + '"><span>' + esc(p.name) + '</span><span class="count">' + (p.items || []).length + ' items</span></button>').join('')
+    : '<div class="empty-state">No presentations yet — create one below</div>';
+  $('presNewName').value = '';
+  openModal('presPickModal');
+}
+async function addFilesToPresentation(id, files){
+  await api('api/presentations/add', {id, files, kind: 'frame'});
+  closeModal('presPickModal');
+  await fetchPresentations();
+  toast(files.length + ' frame' + (files.length === 1 ? '' : 's') + ' added to presentation');
+}
+async function createPresentation(name){
+  const d = await api('api/presentations', {name});
+  await fetchPresentations();
+  if (d.presentation) { S.selectedPresentationId = d.presentation.id; renderPresentations(); }
+  return d.presentation;
+}
+async function captionPresentationFile(file, caption){
+  const p = selectedPresentation();
+  if (!p) return;
+  await api('api/presentations/caption', {id: p.id, file, caption});
+  await fetchPresentations();
+}
+async function reorderPresentation(file, dir){
+  const p = selectedPresentation();
+  if (!p) return;
+  const order = presentationFiles();
+  const i = order.indexOf(file), j = i + dir;
+  if (i < 0 || j < 0 || j >= order.length) return;
+  order.splice(j, 0, order.splice(i, 1)[0]);
+  await api('api/presentations/reorder', {id: p.id, order});
+  await fetchPresentations();
+}
+async function removePresentationFile(file){
+  const p = selectedPresentation();
+  if (!p) return;
+  await api('api/presentations/remove', {id: p.id, file});
+  await fetchPresentations();
+}
+$('presItems').addEventListener('blur', e => {
+  const input = e.target.closest('.pres-caption');
+  if (!input) return;
+  captionPresentationFile(input.getAttribute('data-pres-file'), input.value).catch(err => toast(err.message, {error: true}));
+}, true);
+$('presItems').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.closest('.pres-caption')) e.target.blur();
+});
+
 /* ============ Global action delegation (no inline onclick) ============ */
 const ACTIONS = {
   help: () => openModal('helpModal'),
@@ -4753,6 +4921,54 @@ const ACTIONS = {
   confirmNo: () => settleConfirm(false),
   promptYes: () => settlePrompt($('promptInput').value),
   promptNo: () => settlePrompt(null),
+  newPresentation: async () => {
+    const name = await inputDlg('Presentation name', '', 'Create');
+    if (!name || !name.trim()) return;
+    try { await createPresentation(name.trim()); toast('Presentation created'); }
+    catch (e){ toast(e.message, {error: true}); }
+  },
+  selectPresentation: async el => {
+    S.selectedPresentationId = el.getAttribute('data-pres-id');
+    renderPresentations();
+  },
+  renamePresentation: async () => {
+    const p = selectedPresentation();
+    if (!p) return toast('Select a presentation first', {error: true});
+    const name = await inputDlg('Rename presentation', p.name, 'Rename');
+    if (!name || !name.trim()) return;
+    try { await api('api/presentations/rename', {id: p.id, name: name.trim()}); await fetchPresentations(); toast('Presentation renamed'); }
+    catch (e){ toast(e.message, {error: true}); }
+  },
+  deletePresentation: async () => {
+    const p = selectedPresentation();
+    if (!p) return toast('Select a presentation first', {error: true});
+    if (!await confirmDlg('Delete presentation "' + p.name + '"?', 'Delete')) return;
+    try { await api('api/presentations/delete', {id: p.id}); await fetchPresentations(); toast('Presentation deleted'); }
+    catch (e){ toast(e.message, {error: true}); }
+  },
+  addSelectedPres: () => openPresentationPicker(presentationFilesFromSelection()),
+  addToPres: () => {
+    const found = S.selectedKey && shotByKey(S.selectedKey);
+    openPresentationPicker(found && found.shot._frame_file ? [found.shot._frame_file] : []);
+  },
+  addPresPick: async el => {
+    try { await addFilesToPresentation(el.getAttribute('data-pres-id'), S.pendingPresentationFiles); }
+    catch (e){ toast(e.message, {error: true}); }
+  },
+  createPresAndAdd: async () => {
+    const name = $('presNewName').value.trim();
+    if (!name) return toast('Enter a presentation name', {error: true});
+    try {
+      const p = await createPresentation(name);
+      await addFilesToPresentation(p.id, S.pendingPresentationFiles);
+    } catch (e){ toast(e.message, {error: true}); }
+  },
+  presRemove: async el => {
+    try { await removePresentationFile(el.getAttribute('data-pres-file')); toast('Frame removed'); }
+    catch (e){ toast(e.message, {error: true}); }
+  },
+  presMoveLeft: el => reorderPresentation(el.getAttribute('data-pres-file'), -1).catch(e => toast(e.message, {error: true})),
+  presMoveRight: el => reorderPresentation(el.getAttribute('data-pres-file'), 1).catch(e => toast(e.message, {error: true})),
 };
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
