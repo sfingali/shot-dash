@@ -2559,3 +2559,74 @@ def test_presentations_failed_replace_preserves_disk(presentations_project, monk
         presentation_post(handler, name="New")
     assert path.read_bytes() == before
     assert not path.with_suffix(".json.tmp").exists()
+
+
+def test_presentation_pdf_export_creates_title_and_item_pages(
+    presentations_project, tmp_path, monkeypatch
+):
+    from PIL import Image, PdfImagePlugin  # noqa: F401
+
+    handler, _ = presentations_project
+    frames = tmp_path / "first" / "frames"
+    Image.new("RGB", (320, 180), "red").save(frames / "one.png")
+    Image.new("RGB", (180, 320), "blue").save(frames / "two.png")
+    csv_file = tmp_path / "shots.csv"
+    csv_file.write_text("scene_number,shot_number,output_file\n"
+                        "7,2,one.png\n8,3,two.png\n", encoding="utf-8")
+    monkeypatch.setattr(shot_dash, "csv_path", lambda: str(csv_file))
+
+    pid = presentation_post(handler, name="A / Nice Deck") ["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["one.png", "two.png"])
+    result = shot_dash.Handler.POST_ROUTES["/api/presentations/export"](
+        handler, {"id": pid}
+    )
+    pdf_path = tmp_path / "first" / result["pdf"]
+    assert pdf_path.is_file()
+    assert pdf_path.read_bytes().startswith(b"%PDF")
+    assert result["skipped"] == []
+    assert pdf_path.read_bytes().count(b"/Type /Page") - pdf_path.read_bytes().count(b"/Type /Pages") == 3
+    assert result["url"].startswith("api/presentation_pdf/")
+
+
+def test_presentation_pdf_export_skips_missing_and_empty_is_400(
+    presentations_project, tmp_path
+):
+    handler, _ = presentations_project
+    pid = presentation_post(handler, name="Deck") ["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["missing.png"])
+    with pytest.raises(shot_dash.ApiError, match="^Nothing to export$") as exc:
+        shot_dash.Handler.POST_ROUTES["/api/presentations/export"](
+            handler, {"id": pid}
+        )
+    assert exc.value.status == 400
+
+    empty = presentation_post(handler, name="Empty") ["presentation"]["id"]
+    with pytest.raises(shot_dash.ApiError, match="^Nothing to export$") as exc:
+        shot_dash.Handler.POST_ROUTES["/api/presentations/export"](
+            handler, {"id": empty}
+        )
+    assert exc.value.status == 400
+
+
+def test_presentation_pdf_export_reports_missing_alongside_existing(
+    presentations_project, tmp_path
+):
+    from PIL import Image
+
+    handler, _ = presentations_project
+    Image.new("RGB", (100, 100), "green").save(tmp_path / "first" / "frames" / "ok.png")
+    pid = presentation_post(handler, name="Deck") ["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["ok.png", "gone.png"])
+    result = shot_dash.Handler.POST_ROUTES["/api/presentations/export"](
+        handler, {"id": pid}
+    )
+    assert result["skipped"] == ["gone.png"]
+    assert (tmp_path / "first" / result["pdf"]).is_file()
+
+
+def test_presentation_pdf_get_rejects_traversal(presentations_project):
+    handler, _ = presentations_project
+    handler.path = "/api/presentation_pdf/%2e%2e%2fsecret.pdf"
+    with pytest.raises(shot_dash.ApiError) as exc:
+        handler._route_get()
+    assert exc.value.status == 400
