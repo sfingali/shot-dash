@@ -2520,6 +2520,16 @@ def test_presentations_ids_duplicates_and_partial_reorder(presentations_project)
     assert [i["file"] for i in pres["items"]] == ["c", "a", "b", "d"]
 
 
+def test_presentations_dedupe_is_keyed_by_file_and_kind(presentations_project):
+    handler, _ = presentations_project
+    pid = presentation_post(handler, name="Deck")["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["shared.png"])
+    pres = presentation_post(handler, "add", id=pid, files=["shared.png"], kind="ref")["presentation"]
+    assert [(item["file"], item["kind"]) for item in pres["items"]] == [
+        ("shared.png", "frame"), ("shared.png", "ref")]
+    assert presentation_post(handler, "add", id=pid, files=["shared.png"], kind="ref")["presentation"]["items"] == pres["items"]
+
+
 def test_presentations_concurrent_writes(presentations_project):
     from concurrent.futures import ThreadPoolExecutor
     _, path = presentations_project
@@ -2586,6 +2596,38 @@ def test_presentation_pdf_export_creates_title_and_item_pages(
     assert result["skipped"] == []
     assert pdf_path.read_bytes().count(b"/Type /Page") - pdf_path.read_bytes().count(b"/Type /Pages") == 3
     assert result["url"].startswith("api/presentation_pdf/")
+
+
+def test_presentation_image_paths_and_pdf_export_mixed_kinds(
+    presentations_project, tmp_path, monkeypatch
+):
+    from PIL import Image
+
+    handler, _ = presentations_project
+    project = tmp_path / "first"
+    refs = project / "refs" / "characters"
+    generic_images = tmp_path / "generic-images"
+    generic_sources = tmp_path / "generic-sources"
+    refs.mkdir(parents=True)
+    generic_images.mkdir()
+    generic_sources.mkdir()
+    Image.new("RGB", (100, 100), "red").save(project / "frames" / "frame.png")
+    Image.new("RGB", (100, 100), "blue").save(refs / "ref.png")
+    Image.new("RGB", (100, 100), "green").save(generic_images / "generic.png")
+    monkeypatch.setattr(shot_dash, "GENERIC_IMAGES_DIR", str(generic_images))
+    monkeypatch.setattr(shot_dash, "GENERIC_SOURCES_DIR", str(generic_sources))
+
+    assert shot_dash.presentation_image_path({"file": "characters/ref.png", "kind": "ref"}) == str(refs / "ref.png")
+    assert shot_dash.presentation_image_path({"file": "generic.png", "kind": "generic"}) == str(generic_images / "generic.png")
+
+    pid = presentation_post(handler, name="Mixed Deck")["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["frame.png"])
+    presentation_post(handler, "add", id=pid, files=["characters/ref.png"], kind="ref")
+    presentation_post(handler, "add", id=pid, files=["generic.png"], kind="generic")
+    result = shot_dash.Handler.POST_ROUTES["/api/presentations/export"](handler, {"id": pid})
+    pdf_path = project / result["pdf"]
+    assert result["skipped"] == []
+    assert pdf_path.read_bytes().count(b"/Type /Page") - pdf_path.read_bytes().count(b"/Type /Pages") == 4
 
 
 def test_presentation_pdf_export_skips_missing_and_empty_is_400(
