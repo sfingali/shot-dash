@@ -622,6 +622,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
     <div class="toolbar">
       <button class="btn btn-accent" data-act="newPresentation">+ New presentation</button>
       <button class="btn" data-act="renamePresentation">Rename</button>
+      <button class="btn" data-act="exportPresentation">Export PDF</button>
       <button class="btn btn-danger" data-act="deletePresentation">Delete</button>
       <span class="spacer"></span><span class="count" id="presSummary"></span>
     </div>
@@ -4945,6 +4946,23 @@ const ACTIONS = {
     if (!await confirmDlg('Delete presentation "' + p.name + '"?', 'Delete')) return;
     try { await api('api/presentations/delete', {id: p.id}); await fetchPresentations(); toast('Presentation deleted'); }
     catch (e){ toast(e.message, {error: true}); }
+  },
+  exportPresentation: async () => {
+    const p = selectedPresentation();
+    if (!p) return toast('Select a presentation first', {error: true});
+    const endJob = startJob('Exporting PDF');
+    try {
+      const d = await api('api/presentations/export', {id: p.id});
+      endJob();
+      const skipped = d.skipped || [];
+      toast(skipped.length
+        ? 'PDF exported; skipped ' + skipped.length + ' missing item' + (skipped.length === 1 ? '' : 's') + ': ' + skipped.join(', ')
+        : 'PDF exported');
+      const a = document.createElement('a');
+      a.href = d.url;
+      a.download = (d.pdf || '').split('/').pop() || 'presentation.pdf';
+      document.body.appendChild(a); a.click(); a.remove();
+    } catch (e) { endJob(); toast(e.message, {error: true}); }
   },
   addSelectedPres: () => openPresentationPicker(presentationFilesFromSelection()),
   addToPres: () => {
