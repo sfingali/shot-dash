@@ -1321,12 +1321,13 @@ def mutate_presentation(data, action):
                 kind = data.get("kind", "frame")
                 if not isinstance(kind, str) or not kind.strip():
                     raise ApiError("Kind is required", 400)
-                existing = {item["file"] for item in items}
+                existing = {(item["file"], item.get("kind", "frame")) for item in items}
                 for file in files:
-                    if file not in existing:
+                    key = (file, kind)
+                    if key not in existing:
                         items.append({"file": file, "kind": kind,
                                       "caption": "", "added": now})
-                        existing.add(file)
+                        existing.add(key)
             elif action == "reorder":
                 order = data.get("order")
                 if not isinstance(order, list):
@@ -1363,8 +1364,10 @@ PRESENTATION_BOLD_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 def presentation_image_path(item):
     """Resolve a presentation item exactly as the image-serving routes do."""
-    base = refs_dir() if item.get("kind") == "ref" else frames_dir()
     rel = item.get("file") or ""
+    if item.get("kind") == "generic":
+        return generic_file_path(rel)
+    base = refs_dir() if item.get("kind") == "ref" else frames_dir()
     filepath = safe_path(base, rel)
     if not filepath:
         filepath = find_in_tree(base, os.path.basename(rel))
