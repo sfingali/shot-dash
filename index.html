@@ -1821,7 +1821,7 @@ function switchTab(t){
   if (t === 'consistency') renderConsistency();
   if (t === 'archive') renderArchive();
   if (t === 'generic') fetchGenericGallery();
-  if (t === 'presentations'){ renderPresentations(); fetchPresentations(); }
+  if (t === 'presentations') fetchPresentations();
 }
 
 /* ============ Data ============ */
@@ -4679,8 +4679,22 @@ function renderPresentations(){
   updatePresentationBadge();
   const list = $('presList'), items = $('presItems');
   if (!list || !items) return;
+  const active = document.activeElement;
+  const captionDraft = active && active.classList.contains('pres-caption') && items.contains(active)
+    ? {file: active.getAttribute('data-pres-file'), value: active.value,
+       start: active.selectionStart, end: active.selectionEnd, direction: active.selectionDirection}
+    : null;
+  const restoreCaption = () => {
+    if (!captionDraft) return;
+    const input = [...items.querySelectorAll('.pres-caption')].find(el => el.getAttribute('data-pres-file') === captionDraft.file);
+    if (!input) return;
+    input.focus();
+    if (captionDraft.start != null && captionDraft.end != null){
+      try { input.setSelectionRange(captionDraft.start, captionDraft.end, captionDraft.direction); } catch (_) {}
+    }
+  };
   if (!S.presentations.length){
-    list.innerHTML = '<div class="empty-state">No presentations yet — create one</div>';
+    list.innerHTML = '';
     items.innerHTML = '<div class="empty-state"><div class="big">No presentations yet — create one</div></div>';
     return;
   }
@@ -4701,13 +4715,14 @@ function renderPresentations(){
     return '<div class="pres-item">' +
       '<img loading="lazy" src="' + escA(src) + '" alt="' + escA(name) + '">' +
       '<div class="pres-file" title="' + escA(file) + '">' + esc(name) + '</div>' +
-      '<input class="pres-caption" data-pres-file="' + escA(file) + '" value="' + escA(item.caption || '') + '" placeholder="Caption">' +
+      '<input class="pres-caption" data-pres-file="' + escA(file) + '" value="' + escA(captionDraft && captionDraft.file === file ? captionDraft.value : (item.caption || '')) + '" placeholder="Caption">' +
       '<div class="pres-actions">' +
       '<button class="btn" data-act="presMoveLeft" data-pres-file="' + escA(file) + '"' + (i ? '' : ' disabled') + ' aria-label="Move left">←</button>' +
       '<button class="btn" data-act="presMoveRight" data-pres-file="' + escA(file) + '"' + (i === p.items.length - 1 ? ' disabled' : '') + ' aria-label="Move right">→</button>' +
       '<span class="spacer"></span><button class="btn btn-danger" data-act="presRemove" data-pres-file="' + escA(file) + '" aria-label="Remove">×</button>' +
       '</div></div>';
   }).join('') + '</div>';
+  restoreCaption();
 }
 function presentationFiles(){
   const p = selectedPresentation();
