@@ -799,6 +799,7 @@ GENERIC_INDEX_PATH = os.path.join(GENERIC_DIR, "generic_index.json")
 CSV_LOCK = threading.Lock()
 SHOTLIST_LOCK = threading.Lock()
 HEROES_LOCK = threading.Lock()
+PRESENTATIONS_LOCK = threading.Lock()
 JOBS_LOCK = threading.Lock()
 DURABLE_JOBS_LOCK = threading.Lock()
 GENERIC_LOCK = threading.Lock()
@@ -1247,6 +1248,109 @@ def finish_durable_job(job_id, status="completed"):
         job["finished"] = time.time()
         save_durable_job(job)
     return True
+
+
+# -- Presentations ----------------------------------------------------------
+def presentations_path():
+    # Like heroes, resolve from the request snapshot, refreshed by load_project.
+    return os.path.join(project_dir(active_project().get("name", "the-waif")),
+                        "presentations.json")
+
+
+def load_presentations():
+    try:
+        with open(presentations_path(), encoding="utf-8") as f:
+            store = json.load(f)
+    except FileNotFoundError:
+        return {"presentations": []}
+    except (OSError, ValueError) as e:
+        raise ApiError("Could not read presentations: %s" % e, 500)
+    if not isinstance(store, dict) or not isinstance(store.get("presentations"), list):
+        raise ApiError("Invalid presentations store", 500)
+    return store
+
+
+def save_presentations(store):
+    """Atomically save; caller must hold PRESENTATIONS_LOCK."""
+    path = presentations_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(store, f, indent=2)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def presentation_text(value, message):
+    if not isinstance(value, str) or not value.strip():
+        raise ApiError(message, 400)
+    return value.strip()
+
+
+def mutate_presentation(data, action):
+    with PRESENTATIONS_LOCK:
+        store = load_presentations()
+        presentations = store["presentations"]
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        if action == "create":
+            name = presentation_text(data.get("name"), "Name is required")
+            numbers = [int(m.group(1)) for p in presentations
+                       if (m := re.fullmatch(r"pres_(\d+)", p.get("id", "")))]
+            presentation = {"id": "pres_%d" % (max(numbers, default=0) + 1),
+                            "name": name, "created": now, "updated": now,
+                            "items": []}
+            presentations.append(presentation)
+        else:
+            presentation = next((p for p in presentations
+                                 if p["id"] == data.get("id")), None)
+            if presentation is None:
+                raise ApiError("Presentation not found", 404)
+            items = presentation["items"]
+            if action == "rename":
+                presentation["name"] = presentation_text(data.get("name"), "Name is required")
+            elif action == "delete":
+                presentations.remove(presentation)
+            elif action == "add":
+                files = data.get("files")
+                if not isinstance(files, list) or not files:
+                    raise ApiError("Files are required", 400)
+                files = [presentation_text(f, "File is required") for f in files]
+                kind = data.get("kind", "frame")
+                if not isinstance(kind, str) or not kind.strip():
+                    raise ApiError("Kind is required", 400)
+                existing = {item["file"] for item in items}
+                for file in files:
+                    if file not in existing:
+                        items.append({"file": file, "kind": kind,
+                                      "caption": "", "added": now})
+                        existing.add(file)
+            elif action == "reorder":
+                order = data.get("order")
+                if not isinstance(order, list):
+                    raise ApiError("Order must be a list", 400)
+                order = [presentation_text(f, "File is required") for f in order]
+                positions = {}
+                for file in order:
+                    positions.setdefault(file, len(positions))
+                items.sort(key=lambda item: positions.get(item["file"], len(positions)))
+            else:
+                file = presentation_text(data.get("file"), "File is required")
+                if action == "remove":
+                    presentation["items"] = [item for item in items if item["file"] != file]
+                elif action == "caption":
+                    caption = data.get("caption", "")
+                    if not isinstance(caption, str):
+                        raise ApiError("Caption must be a string", 400)
+                    item = next((item for item in items if item["file"] == file), None)
+                    if item is None:
+                        raise ApiError("File not found", 404)
+                    item["caption"] = caption
+            presentation["updated"] = now
+        save_presentations(store)
+        return {"ok": True} if action == "delete" else {"presentation": presentation}
 
 
 # -- Hero assets ------------------------------------------------------------
@@ -3985,6 +4089,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/health":
             self._json({"ok": True, "time": time.time()})
 
+        elif path == "/api/presentations":
+            with PRESENTATIONS_LOCK:
+                store = load_presentations()
+            self._json(store)
+
         elif path == "/api/costs":
             with CSV_LOCK:
                 rows, _ = read_csv()
@@ -5557,6 +5666,33 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "mode": mode, "created": created,
                     "updated": updated, "total": len(rows)})
 
+    # === PRESENTATION ENDPOINTS ===
+    def _presentation_response(self, data, action):
+        result = mutate_presentation(data, action)
+        self._json(result)
+        return result
+
+    def api_presentations(self, data):
+        return self._presentation_response(data, "create")
+
+    def api_presentations_rename(self, data):
+        return self._presentation_response(data, "rename")
+
+    def api_presentations_delete(self, data):
+        return self._presentation_response(data, "delete")
+
+    def api_presentations_add(self, data):
+        return self._presentation_response(data, "add")
+
+    def api_presentations_remove(self, data):
+        return self._presentation_response(data, "remove")
+
+    def api_presentations_reorder(self, data):
+        return self._presentation_response(data, "reorder")
+
+    def api_presentations_caption(self, data):
+        return self._presentation_response(data, "caption")
+
     # === HERO ASSET ENDPOINTS ===
     HERO_FIELDS = ("name", "type", "category", "description", "breakdown",
                    "colors", "notes", "ref_image", "thumb_file")
@@ -5677,6 +5813,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 Handler.POST_ROUTES = {
+    "/api/presentations": Handler.api_presentations,
+    "/api/presentations/rename": Handler.api_presentations_rename,
+    "/api/presentations/delete": Handler.api_presentations_delete,
+    "/api/presentations/add": Handler.api_presentations_add,
+    "/api/presentations/remove": Handler.api_presentations_remove,
+    "/api/presentations/reorder": Handler.api_presentations_reorder,
+    "/api/presentations/caption": Handler.api_presentations_caption,
     "/api/jobs/start": Handler.api_jobs_start,
     "/api/jobs/resume": Handler.api_jobs_resume,
     "/api/reorder": Handler.api_reorder,

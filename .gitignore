@@ -24,3 +24,7 @@ __pycache__/
 
 # CSV auto-backups
 .csv_backups/
+
+# Presentations: per-project user data
+projects/*/presentations.json
+projects/*/exports/
