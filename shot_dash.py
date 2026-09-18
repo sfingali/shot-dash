@@ -75,9 +75,9 @@ from pathlib import Path
 # Pillow is optional — used only by the /api/thumb/ endpoints. Without it
 # they fall back to serving the full-resolution originals.
 try:
-    from PIL import Image
+    from PIL import Image, ImageDraw, ImageFont
 except ImportError:
-    Image = None
+    Image = ImageDraw = ImageFont = None
 
 # -- Config ----------------------------------------------------------------
 PORT = 8090
@@ -799,6 +799,7 @@ GENERIC_INDEX_PATH = os.path.join(GENERIC_DIR, "generic_index.json")
 CSV_LOCK = threading.Lock()
 SHOTLIST_LOCK = threading.Lock()
 HEROES_LOCK = threading.Lock()
+PRESENTATIONS_LOCK = threading.Lock()
 JOBS_LOCK = threading.Lock()
 DURABLE_JOBS_LOCK = threading.Lock()
 GENERIC_LOCK = threading.Lock()
@@ -1247,6 +1248,244 @@ def finish_durable_job(job_id, status="completed"):
         job["finished"] = time.time()
         save_durable_job(job)
     return True
+
+
+# -- Presentations ----------------------------------------------------------
+def presentations_path():
+    # Like heroes, resolve from the request snapshot, refreshed by load_project.
+    return os.path.join(project_dir(active_project().get("name", "the-waif")),
+                        "presentations.json")
+
+
+def load_presentations():
+    try:
+        with open(presentations_path(), encoding="utf-8") as f:
+            store = json.load(f)
+    except FileNotFoundError:
+        return {"presentations": []}
+    except (OSError, ValueError) as e:
+        raise ApiError("Could not read presentations: %s" % e, 500)
+    if not isinstance(store, dict) or not isinstance(store.get("presentations"), list):
+        raise ApiError("Invalid presentations store", 500)
+    return store
+
+
+def save_presentations(store):
+    """Atomically save; caller must hold PRESENTATIONS_LOCK."""
+    path = presentations_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(store, f, indent=2)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def presentation_text(value, message):
+    if not isinstance(value, str) or not value.strip():
+        raise ApiError(message, 400)
+    return value.strip()
+
+
+def mutate_presentation(data, action):
+    with PRESENTATIONS_LOCK:
+        store = load_presentations()
+        presentations = store["presentations"]
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        if action == "create":
+            name = presentation_text(data.get("name"), "Name is required")
+            numbers = [int(m.group(1)) for p in presentations
+                       if (m := re.fullmatch(r"pres_(\d+)", p.get("id", "")))]
+            presentation = {"id": "pres_%d" % (max(numbers, default=0) + 1),
+                            "name": name, "created": now, "updated": now,
+                            "items": []}
+            presentations.append(presentation)
+        else:
+            presentation = next((p for p in presentations
+                                 if p["id"] == data.get("id")), None)
+            if presentation is None:
+                raise ApiError("Presentation not found", 404)
+            items = presentation["items"]
+            if action == "rename":
+                presentation["name"] = presentation_text(data.get("name"), "Name is required")
+            elif action == "delete":
+                presentations.remove(presentation)
+            elif action == "add":
+                files = data.get("files")
+                if not isinstance(files, list) or not files:
+                    raise ApiError("Files are required", 400)
+                files = [presentation_text(f, "File is required") for f in files]
+                kind = data.get("kind", "frame")
+                if not isinstance(kind, str) or not kind.strip():
+                    raise ApiError("Kind is required", 400)
+                existing = {item["file"] for item in items}
+                for file in files:
+                    if file not in existing:
+                        items.append({"file": file, "kind": kind,
+                                      "caption": "", "added": now})
+                        existing.add(file)
+            elif action == "reorder":
+                order = data.get("order")
+                if not isinstance(order, list):
+                    raise ApiError("Order must be a list", 400)
+                order = [presentation_text(f, "File is required") for f in order]
+                positions = {}
+                for file in order:
+                    positions.setdefault(file, len(positions))
+                items.sort(key=lambda item: positions.get(item["file"], len(positions)))
+            else:
+                file = presentation_text(data.get("file"), "File is required")
+                if action == "remove":
+                    presentation["items"] = [item for item in items if item["file"] != file]
+                elif action == "caption":
+                    caption = data.get("caption", "")
+                    if not isinstance(caption, str):
+                        raise ApiError("Caption must be a string", 400)
+                    item = next((item for item in items if item["file"] == file), None)
+                    if item is None:
+                        raise ApiError("File not found", 404)
+                    item["caption"] = caption
+            presentation["updated"] = now
+        save_presentations(store)
+        return {"ok": True} if action == "delete" else {"presentation": presentation}
+
+
+PRESENTATION_PDF_DPI = 150
+PRESENTATION_PDF_SIZE = (round(297 / 25.4 * PRESENTATION_PDF_DPI),
+                         round(210 / 25.4 * PRESENTATION_PDF_DPI))
+PRESENTATION_PDF_MARGIN = 75
+PRESENTATION_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+PRESENTATION_BOLD_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+
+def presentation_image_path(item):
+    """Resolve a presentation item exactly as the image-serving routes do."""
+    base = refs_dir() if item.get("kind") == "ref" else frames_dir()
+    rel = item.get("file") or ""
+    filepath = safe_path(base, rel)
+    if not filepath:
+        filepath = find_in_tree(base, os.path.basename(rel))
+    return filepath
+
+
+def _presentation_text(draw, xy, text, font, fill, max_width):
+    """Draw wrapped text and return the number of lines used."""
+    words = str(text or "").split()
+    lines, line = [], ""
+    for word in words:
+        candidate = (line + " " + word).strip()
+        if line and draw.textbbox((0, 0), candidate, font=font)[2] > max_width:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    if line or not lines:
+        lines.append(line)
+    line_height = draw.textbbox((0, 0), "Ag", font=font)[3]
+    for i, value in enumerate(lines):
+        draw.text((xy[0], xy[1] + i * line_height), value, font=font, fill=fill)
+    return len(lines)
+
+
+def build_presentation_pdf(presentation):
+    """Build and save a presentation PDF, returning its relative filename."""
+    if Image is None:
+        raise ApiError("Pillow is required for PDF export", 500)
+    if not presentation.get("items"):
+        raise ApiError("Nothing to export", 400)
+
+    try:
+        font = ImageFont.truetype(PRESENTATION_FONT, 25)
+        bold = ImageFont.truetype(PRESENTATION_BOLD_FONT, 25)
+        title_font = ImageFont.truetype(PRESENTATION_BOLD_FONT, 58)
+        small_font = ImageFont.truetype(PRESENTATION_FONT, 25)
+    except (OSError, NameError):
+        raise ApiError("Presentation fonts are unavailable", 500)
+
+    rows = []
+    with CSV_LOCK:
+        csv_rows, _ = read_csv()
+    for row in csv_rows:
+        rows.append(row)
+    by_file = {(row.get("output_file") or "").strip(): row for row in rows}
+
+    pages = []
+    skipped = []
+    page_w, page_h = PRESENTATION_PDF_SIZE
+    margin = PRESENTATION_PDF_MARGIN
+    for item in presentation.get("items", []):
+        filepath = presentation_image_path(item)
+        if not filepath:
+            skipped.append(item.get("file", ""))
+            continue
+        try:
+            with Image.open(filepath) as source:
+                image = source.convert("RGBA")
+                background = Image.new("RGB", image.size, "white")
+                background.paste(image, mask=image.getchannel("A"))
+                image = background
+        except (OSError, ValueError):
+            skipped.append(item.get("file", ""))
+            continue
+
+        page = Image.new("RGB", PRESENTATION_PDF_SIZE, "white")
+        draw = ImageDraw.Draw(page)
+        caption_y = page_h - margin - 45
+        box_w = page_w - 2 * margin
+        box_h = caption_y - margin - 20
+        scale = min(box_w / image.width, box_h / image.height, 1.0)
+        size = (max(1, round(image.width * scale)),
+                max(1, round(image.height * scale)))
+        if size != image.size:
+            image = image.resize(size, Image.Resampling.LANCZOS)
+        x = (page_w - image.width) // 2
+        y = margin + (box_h - image.height) // 2
+        page.paste(image, (x, y))
+
+        row = by_file.get((item.get("file") or "").strip(), {})
+        shot = (row.get("shot_number") or "").strip()
+        scene = (row.get("scene_number") or "").strip()
+        label = " / ".join(value for value in (shot, scene) if value)
+        caption = (item.get("caption") or "").strip()
+        if label:
+            draw.text((margin, caption_y), label, font=bold, fill="black")
+            label_w = draw.textbbox((0, 0), label, font=bold)[2]
+            if caption:
+                _presentation_text(draw, (margin + label_w + 18, caption_y),
+                                   caption, font, "black", box_w - label_w - 18)
+        elif caption:
+            _presentation_text(draw, (margin, caption_y), caption, font,
+                               "black", box_w)
+        pages.append(page)
+
+    if not pages:
+        raise ApiError("Nothing to export", 400)
+
+    title_page = Image.new("RGB", PRESENTATION_PDF_SIZE, "white")
+    draw = ImageDraw.Draw(title_page)
+    name = str(presentation.get("name") or "Presentation")
+    title_box = draw.textbbox((0, 0), name, font=title_font)
+    draw.text(((page_w - (title_box[2] - title_box[0])) // 2,
+               (page_h - title_box[3] - 35) // 2), name,
+              font=title_font, fill="black")
+    count = "%d item%s" % (len(pages), "" if len(pages) == 1 else "s")
+    count_box = draw.textbbox((0, 0), count, font=small_font)
+    draw.text(((page_w - (count_box[2] - count_box[0])) // 2,
+               (page_h + 55) // 2), count, font=small_font, fill="black")
+    pages.insert(0, title_page)
+
+    export_dir = os.path.join(project_dir(active_project().get("name", "the-waif")),
+                              "exports")
+    os.makedirs(export_dir, exist_ok=True)
+    slug = _slug(name) or "presentation"
+    filename = "%s-%s.pdf" % (slug, time.strftime("%Y%m%d-%H%M%S"))
+    path = os.path.join(export_dir, filename)
+    pages[0].save(path, "PDF", save_all=True, append_images=pages[1:],
+                  resolution=PRESENTATION_PDF_DPI)
+    return filename, skipped
 
 
 # -- Hero assets ------------------------------------------------------------
@@ -3985,6 +4224,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/health":
             self._json({"ok": True, "time": time.time()})
 
+        elif path == "/api/presentations":
+            with PRESENTATIONS_LOCK:
+                store = load_presentations()
+            self._json(store)
+
         elif path == "/api/costs":
             with CSV_LOCK:
                 rows, _ = read_csv()
@@ -4086,6 +4330,18 @@ class Handler(BaseHTTPRequestHandler):
 
         elif path == "/api/export":
             self._export(parsed)
+
+        elif path.startswith("/api/presentation_pdf/"):
+            filename = urllib.parse.unquote(path[len("/api/presentation_pdf/"):])
+            if not filename or "/" in filename or "\\" in filename or ".." in filename:
+                raise ApiError("Invalid PDF filename", 400)
+            pdf_path = os.path.join(
+                project_dir(active_project().get("name", "the-waif")),
+                "exports", filename)
+            if not os.path.isfile(pdf_path):
+                raise ApiError("File not found", 404)
+            with open(pdf_path, "rb") as f:
+                self._download(f.read(), "application/pdf", filename)
 
         elif path.startswith("/api/thumb/frame/"):
             rel = urllib.parse.unquote(path[len("/api/thumb/frame/"):])
@@ -5557,6 +5813,48 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "mode": mode, "created": created,
                     "updated": updated, "total": len(rows)})
 
+    # === PRESENTATION ENDPOINTS ===
+    def _presentation_response(self, data, action):
+        result = mutate_presentation(data, action)
+        self._json(result)
+        return result
+
+    def api_presentations(self, data):
+        return self._presentation_response(data, "create")
+
+    def api_presentations_rename(self, data):
+        return self._presentation_response(data, "rename")
+
+    def api_presentations_delete(self, data):
+        return self._presentation_response(data, "delete")
+
+    def api_presentations_add(self, data):
+        return self._presentation_response(data, "add")
+
+    def api_presentations_remove(self, data):
+        return self._presentation_response(data, "remove")
+
+    def api_presentations_reorder(self, data):
+        return self._presentation_response(data, "reorder")
+
+    def api_presentations_caption(self, data):
+        return self._presentation_response(data, "caption")
+
+    def api_presentations_export(self, data):
+        presentation_id = presentation_text(data.get("id"), "Presentation id is required")
+        with PRESENTATIONS_LOCK:
+            store = load_presentations()
+            presentation = next((p for p in store["presentations"]
+                                 if p.get("id") == presentation_id), None)
+        if presentation is None:
+            raise ApiError("Presentation not found", 404)
+        filename, skipped = build_presentation_pdf(presentation)
+        result = {"pdf": "exports/" + filename,
+                  "url": "api/presentation_pdf/" + filename,
+                  "skipped": skipped}
+        self._json(result)
+        return result
+
     # === HERO ASSET ENDPOINTS ===
     HERO_FIELDS = ("name", "type", "category", "description", "breakdown",
                    "colors", "notes", "ref_image", "thumb_file")
@@ -5677,6 +5975,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 Handler.POST_ROUTES = {
+    "/api/presentations": Handler.api_presentations,
+    "/api/presentations/rename": Handler.api_presentations_rename,
+    "/api/presentations/delete": Handler.api_presentations_delete,
+    "/api/presentations/add": Handler.api_presentations_add,
+    "/api/presentations/remove": Handler.api_presentations_remove,
+    "/api/presentations/reorder": Handler.api_presentations_reorder,
+    "/api/presentations/caption": Handler.api_presentations_caption,
+    "/api/presentations/export": Handler.api_presentations_export,
     "/api/jobs/start": Handler.api_jobs_start,
     "/api/jobs/resume": Handler.api_jobs_resume,
     "/api/reorder": Handler.api_reorder,

@@ -2389,3 +2389,244 @@ def test_generic_ui_allows_a_second_run_while_one_is_in_flight():
     assert "btn.disabled = !$('genericModel').value;" in html
     assert "G.running++" in html
     assert "Date.now() - G.lastRunAt < 600" in html   # double-click debounce
+
+
+@pytest.fixture
+def presentations_project(tmp_path, monkeypatch):
+    sd = shot_dash
+    monkeypatch.setattr(sd, "PROJECTS_DIR", str(tmp_path))
+    monkeypatch.setattr(sd, "ACTIVE_PATH", str(tmp_path / "active.json"))
+    for key in ("PROJECT", "CSV_PATH", "FRAMES_DIR", "REFS_DIR",
+                "SHOTLIST_PATH", "CANON_DIR"):
+        monkeypatch.setattr(sd, key, getattr(sd, key))
+    monkeypatch.setattr(sd._TLS, "ctx", None, raising=False)
+    for name in ("first", "second"):
+        sd.save_settings(sd.default_settings(name))
+    sd.load_project("first")
+    handler = object.__new__(sd.Handler)
+    handler._json = lambda payload: setattr(handler, "payload", payload)
+    return handler, tmp_path / "first" / "presentations.json"
+
+
+def presentation_post(handler, action="", **data):
+    path = "/api/presentations" + ("/" + action if action else "")
+    result = shot_dash.Handler.POST_ROUTES[path](handler, data)
+    assert result == handler.payload
+    return result
+
+
+def test_presentations_lifecycle_and_persistence(presentations_project):
+    from datetime import datetime
+    handler, path = presentations_project
+    handler.path = "/api/presentations"
+    handler.do_GET()
+    assert handler.payload == {"presentations": []}
+    assert not path.exists()
+
+    def post(action="", **data):
+        result = presentation_post(handler, action, **data)
+        store = json.loads(path.read_text())
+        assert path.read_text() == json.dumps(store, indent=2)
+        if "presentation" in result:
+            assert result["presentation"] in store["presentations"]
+        return result
+
+    pres = post(name=" Name ")["presentation"]
+    assert pres["id"] == "pres_1"
+    assert pres["name"] == "Name"
+    assert pres["items"] == []
+    datetime.fromisoformat(pres["created"].replace("Z", "+00:00"))
+    pid = pres["id"]
+    files = ["waif_sc_1_v2.png", "b.png", "c.png"]
+    pres = post("add", id=pid, files=files)["presentation"]
+    assert [i["file"] for i in pres["items"]] == files
+    assert all(i["kind"] == "frame" and i["caption"] == "" for i in pres["items"])
+    for item in pres["items"]:
+        datetime.fromisoformat(item["added"].replace("Z", "+00:00"))
+    assert post("add", id=pid, files=files)["presentation"]["items"] == pres["items"]
+    pres = post("remove", id=pid, file="b.png")["presentation"]
+    assert [i["file"] for i in pres["items"]] == [files[0], "c.png"]
+    pres = post("reorder", id=pid, order=["c.png"])["presentation"]
+    assert [i["file"] for i in pres["items"]] == ["c.png", files[0]]
+    pres = post("caption", id=pid, file="c.png", caption="Caption")["presentation"]
+    assert pres["items"][0]["caption"] == "Caption"
+    pres = post("rename", id=pid, name="Renamed")["presentation"]
+    assert pres["name"] == "Renamed"
+    assert pres["updated"] >= pres["created"]
+    handler.do_GET()
+    assert handler.payload == {"presentations": [pres]}
+    assert post("delete", id=pid) == {"ok": True}
+    assert json.loads(path.read_text()) == {"presentations": []}
+
+
+@pytest.mark.parametrize("action", ["rename", "delete", "add", "remove", "reorder", "caption"])
+def test_presentations_unknown_id(presentations_project, action):
+    handler, _ = presentations_project
+    with pytest.raises(shot_dash.ApiError, match="^Presentation not found$") as exc:
+        presentation_post(handler, action, id="missing")
+    assert exc.value.status == 404
+
+
+@pytest.mark.parametrize("action,data", [
+    ("", {}), ("", {"name": "  "}),
+    ("rename", {}), ("rename", {"name": " "}),
+    ("add", {}), ("add", {"files": []}), ("add", {"files": "a.png"}),
+    ("add", {"files": ["a.png", " "]}),
+    ("remove", {}), ("remove", {"file": " "}),
+    ("caption", {}), ("caption", {"file": " "}),
+    ("reorder", {}), ("reorder", {"order": "a.png"}),
+])
+def test_presentations_validation_preserves_disk(presentations_project, action, data):
+    handler, path = presentations_project
+    pid = presentation_post(handler, name="Name")["presentation"]["id"]
+    before = path.read_bytes()
+    with pytest.raises(shot_dash.ApiError) as exc:
+        presentation_post(handler, action, id=pid, **data)
+    assert exc.value.status == 400
+    if action in ("", "rename"):
+        assert str(exc.value) == "Name is required"
+    assert path.read_bytes() == before
+
+
+def test_presentations_project_switch_and_snapshot(presentations_project):
+    handler, path = presentations_project
+    first = presentation_post(handler, name="First")["presentation"]
+    old_ctx = shot_dash.ctx()
+    shot_dash.load_project("second")
+    assert shot_dash.load_presentations() == {"presentations": []}
+    second = presentation_post(handler, name="Second")["presentation"]
+    assert second["id"] == "pres_1"
+    second_ctx = shot_dash.ctx()
+    shot_dash.set_ctx(old_ctx)
+    presentation_post(handler, "rename", id=first["id"], name="Old request")
+    shot_dash.set_ctx(second_ctx)
+    assert shot_dash.load_presentations() == {"presentations": [second]}
+    shot_dash.load_project("first")
+    assert shot_dash.load_presentations() == json.loads(path.read_text())
+    assert shot_dash.load_presentations()["presentations"][0]["name"] == "Old request"
+
+
+def test_presentations_ids_duplicates_and_partial_reorder(presentations_project):
+    handler, path = presentations_project
+    first = presentation_post(handler, name="First")["presentation"]
+    first["id"] = "pres_12"
+    path.write_text(json.dumps({"presentations": [first]}))
+    pid = presentation_post(handler, name="Next")["presentation"]["id"]
+    assert pid == "pres_13"
+    pres = presentation_post(handler, "add", id=pid, files=["a", "b", "a", "c", "d"], kind="ref")["presentation"]
+    assert [i["file"] for i in pres["items"]] == ["a", "b", "c", "d"]
+    assert all(i["kind"] == "ref" for i in pres["items"])
+    pres = presentation_post(handler, "reorder", id=pid, order=["c", "c", "unknown"])["presentation"]
+    assert [i["file"] for i in pres["items"]] == ["c", "a", "b", "d"]
+
+
+def test_presentations_concurrent_writes(presentations_project):
+    from concurrent.futures import ThreadPoolExecutor
+    _, path = presentations_project
+    context = shot_dash.ctx()
+
+    def create(n):
+        shot_dash.set_ctx(context)
+        return shot_dash.mutate_presentation({"name": str(n)}, "create")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(create, range(24)))
+    ids = {result["presentation"]["id"] for result in results}
+    assert ids == {"pres_%d" % n for n in range(1, 25)}
+    assert len(json.loads(path.read_text())["presentations"]) == 24
+
+
+@pytest.mark.parametrize("content", ['{"presentations":', '{"presentations": null}'])
+def test_presentations_invalid_store_not_overwritten(presentations_project, content):
+    handler, path = presentations_project
+    path.write_text(content)
+    with pytest.raises(shot_dash.ApiError) as exc:
+        presentation_post(handler, name="Name")
+    assert exc.value.status == 500
+    assert path.read_text() == content
+
+
+def test_presentations_failed_replace_preserves_disk(presentations_project, monkeypatch):
+    handler, path = presentations_project
+    presentation_post(handler, name="Original")
+    before = path.read_bytes()
+
+    def fail_replace(*args):
+        raise OSError("Simulated failure")
+
+    monkeypatch.setattr(shot_dash.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="Simulated failure"):
+        presentation_post(handler, name="New")
+    assert path.read_bytes() == before
+    assert not path.with_suffix(".json.tmp").exists()
+
+
+def test_presentation_pdf_export_creates_title_and_item_pages(
+    presentations_project, tmp_path, monkeypatch
+):
+    from PIL import Image, PdfImagePlugin  # noqa: F401
+
+    handler, _ = presentations_project
+    frames = tmp_path / "first" / "frames"
+    Image.new("RGB", (320, 180), "red").save(frames / "one.png")
+    Image.new("RGB", (180, 320), "blue").save(frames / "two.png")
+    csv_file = tmp_path / "shots.csv"
+    csv_file.write_text("scene_number,shot_number,output_file\n"
+                        "7,2,one.png\n8,3,two.png\n", encoding="utf-8")
+    monkeypatch.setattr(shot_dash, "csv_path", lambda: str(csv_file))
+
+    pid = presentation_post(handler, name="A / Nice Deck") ["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["one.png", "two.png"])
+    result = shot_dash.Handler.POST_ROUTES["/api/presentations/export"](
+        handler, {"id": pid}
+    )
+    pdf_path = tmp_path / "first" / result["pdf"]
+    assert pdf_path.is_file()
+    assert pdf_path.read_bytes().startswith(b"%PDF")
+    assert result["skipped"] == []
+    assert pdf_path.read_bytes().count(b"/Type /Page") - pdf_path.read_bytes().count(b"/Type /Pages") == 3
+    assert result["url"].startswith("api/presentation_pdf/")
+
+
+def test_presentation_pdf_export_skips_missing_and_empty_is_400(
+    presentations_project, tmp_path
+):
+    handler, _ = presentations_project
+    pid = presentation_post(handler, name="Deck") ["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["missing.png"])
+    with pytest.raises(shot_dash.ApiError, match="^Nothing to export$") as exc:
+        shot_dash.Handler.POST_ROUTES["/api/presentations/export"](
+            handler, {"id": pid}
+        )
+    assert exc.value.status == 400
+
+    empty = presentation_post(handler, name="Empty") ["presentation"]["id"]
+    with pytest.raises(shot_dash.ApiError, match="^Nothing to export$") as exc:
+        shot_dash.Handler.POST_ROUTES["/api/presentations/export"](
+            handler, {"id": empty}
+        )
+    assert exc.value.status == 400
+
+
+def test_presentation_pdf_export_reports_missing_alongside_existing(
+    presentations_project, tmp_path
+):
+    from PIL import Image
+
+    handler, _ = presentations_project
+    Image.new("RGB", (100, 100), "green").save(tmp_path / "first" / "frames" / "ok.png")
+    pid = presentation_post(handler, name="Deck") ["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["ok.png", "gone.png"])
+    result = shot_dash.Handler.POST_ROUTES["/api/presentations/export"](
+        handler, {"id": pid}
+    )
+    assert result["skipped"] == ["gone.png"]
+    assert (tmp_path / "first" / result["pdf"]).is_file()
+
+
+def test_presentation_pdf_get_rejects_traversal(presentations_project):
+    handler, _ = presentations_project
+    handler.path = "/api/presentation_pdf/%2e%2e%2fsecret.pdf"
+    with pytest.raises(shot_dash.ApiError) as exc:
+        handler._route_get()
+    assert exc.value.status == 400
