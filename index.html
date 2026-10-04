@@ -238,6 +238,10 @@ td.sl-sel .btn:hover{color:var(--red)}
 .setup-item .setup-head .beat{font-weight:400;color:var(--text-dim);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .modal-inner .setup-item .setup-lens{width:90px;padding:2px 6px;font-size:12px}
 .modal-inner .setup-item textarea{min-height:56px;font-size:12px}
+.setup-heroes{display:flex;flex-wrap:wrap;gap:4px;margin-top:var(--s2);align-items:center;font-size:11px;color:var(--text-dim)}
+.hero-chip{display:inline-flex;align-items:center;gap:2px;padding:1px 2px 1px 7px;border:1px solid var(--border);border-radius:999px;background:var(--surface-3);color:var(--text);font-size:11px}
+.hero-chip button{border:0;background:none;color:var(--text-faint);cursor:pointer;font-size:13px;line-height:1;padding:0 4px}
+.hero-chip button:hover{color:var(--red)}
 .setups-foot-note{flex:1;font-size:11px;color:var(--text-faint);align-self:center}
 @media(max-width:700px){
   .pres-layout{flex-direction:column}
@@ -1154,6 +1158,24 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 <div class="modal-foot">
   <button class="btn" data-act="close" data-modal="screenplayModal">Cancel</button>
   <button class="btn btn-accent" data-act="importScreenplay" id="spImportBtn" disabled>Import draft</button>
+</div>
+</div>
+</div>
+
+<div class="modal" id="lookModal">
+<div class="modal-inner">
+<h3>Project look</h3>
+<div class="field"><label for="lookText">Look</label>
+  <textarea id="lookText" rows="3" maxlength="600" placeholder="e.g. Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film."></textarea>
+  <div class="hint">Added to every new storyboard prompt, and given to Suggest setups. Leave blank for the original house style.</div>
+</div>
+<div class="field"><label for="lookAspect">Aspect ratio</label>
+  <input id="lookAspect" placeholder="2.39:1">
+  <div class="hint">Default for new storyboards, e.g. 2.39:1, 1.85:1, 16:9.</div>
+</div>
+<div class="modal-foot">
+  <button class="btn" data-act="close" data-modal="lookModal">Cancel</button>
+  <button class="btn btn-accent" data-act="saveLook">Save</button>
 </div>
 </div>
 </div>
@@ -5180,6 +5202,24 @@ async function importScreenplay(){
   }
 }
 
+/* ============ Project look ============ */
+function openLook(){
+  $('lookText').value = S.settings.look || '';
+  $('lookAspect').value = S.settings.aspect_ratio || '';
+  openModal('lookModal');
+  $('lookText').focus();
+}
+async function saveLook(){
+  try {
+    const look = $('lookText').value.trim(), aspect = $('lookAspect').value.trim();
+    if (look !== (S.settings.look || '')) await api('api/project_update', {field: 'look', value: look});
+    if (aspect !== (S.settings.aspect_ratio || '')) await api('api/project_update', {field: 'aspect_ratio', value: aspect});
+    S.settings.look = look; S.settings.aspect_ratio = aspect;
+    closeModal('lookModal');
+    toast('Project look saved — new storyboards and setup suggestions use it');
+  } catch (e){ toast(e.message, {error: true}); }
+}
+
 /* ============ Generate dialog ============ */
 /* "1-20, 45, 50A" -> predicate on a scene number. A range matches by the
    number part, so 12A is inside 1-20. Blank means every scene. */
@@ -5287,6 +5327,10 @@ function updateSetupCount(){
     el.classList.toggle('off', !el.querySelector('input[type=checkbox]').checked));
 }
 $('setupList').addEventListener('change', e => { if (e.target.type === 'checkbox') updateSetupCount(); });
+$('setupList').addEventListener('click', e => {
+  const x = e.target.closest('[data-unhero]');
+  if (x) x.closest('.hero-chip').remove();
+});
 async function runSetups(){
   const scene = $('setupScene').value.trim();
   if (!scene) return toast('Pick a scene first', {error: true});
@@ -5308,6 +5352,10 @@ async function runSetups(){
         '<span class="beat">' + esc(x.beat || '') + '</span>' +
         '<input class="setup-lens" value="' + escA(x.lens || '') + '" placeholder="lens" aria-label="Lens"></div>' +
         '<textarea aria-label="Instructions">' + esc(x.instructions) + '</textarea>' +
+        '<div class="setup-heroes"><span>Keeps consistent:</span>' + ((x.heroes || []).length
+          ? x.heroes.map(h => '<span class="hero-chip" data-hero-id="' + escA(h.id) + '">' + esc(h.name) +
+              '<button type="button" data-unhero title="Don\'t tag this asset" aria-label="Remove ' + escA(h.name) + '">×</button></span>').join('')
+          : '<span>no hero assets matched</span>') + '</div>' +
         '<input type="hidden" class="setup-chars" value="' + escA(x.characters.join('|')) + '">' +
       '</div>').join('')
       : '<div class="empty-state">No new setups suggested for this scene.</div>';
@@ -5327,6 +5375,7 @@ async function addSetups(){
       instructions: el.querySelector('textarea').value.trim(),
       lens: el.querySelector('.setup-lens').value.trim(),
       characters: el.querySelector('.setup-chars').value.split('|').filter(Boolean),
+      heroes: [...el.querySelectorAll('.hero-chip')].map(c => c.getAttribute('data-hero-id')),
     }));
   if (items.some(x => !x.instructions)) return toast('Every selected setup needs instructions', {error: true});
   if (!items.length) return;
@@ -5381,6 +5430,8 @@ const ACTIONS = {
   },
   createProject,
   genAll: openGenerate,
+  openLook,
+  saveLook,
   runGenerate,
   descGenAll: async () => {
     const cat = S.descCat;
