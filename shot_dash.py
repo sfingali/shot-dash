@@ -712,6 +712,30 @@ BACKUP_KEEP = 200  # snapshots kept per project
 
 HOUSE_STYLE = ("Desaturated palette, cool shadows. Photorealistic cinematic "
                "still from an indie horror film. Scope 2.39:1.")
+# The project's look and frame shape, editable per project (Project look…).
+# A project that hasn't set them keeps the original house style.
+LEGACY_LOOK = ("Desaturated palette, cool shadows. Photorealistic cinematic "
+               "still from an indie horror film.")
+DEFAULT_ASPECT = "2.39:1"
+PROJECT_SETTING_KEYS = ("quality", "model", "file_prefix", "canon_dir",
+                        "look", "aspect_ratio")
+_SCOPE_RATIOS = ("2.39:1", "2.40:1", "2.35:1", "2.388:1")
+
+
+def project_look():
+    return (active_project().get("look") or "").strip() or LEGACY_LOOK
+
+
+def project_aspect():
+    return (active_project().get("aspect_ratio") or "").strip() or DEFAULT_ASPECT
+
+
+def style_suffix(aspect=None):
+    """Look + frame shape + the no-text guard that ends every frame prompt."""
+    aspect = (aspect or "").strip() or project_aspect()
+    look = project_look().rstrip(". ")
+    shape = ("Scope " if aspect in _SCOPE_RATIOS else "Aspect ratio ") + aspect
+    return "%s. %s. No text, no watermark, no logos." % (look, shape)
 
 EDIT_SUFFIX = (". Keep everything else the same: composition, lighting, "
                "palette, mood. Photorealistic cinematic still from an indie "
@@ -3204,7 +3228,9 @@ def build_new_shot_row(rows, fieldnames, data):
     if not (new_row.get("curated_description") or "").strip():
         verbatim = (new_row.get("verbatim_instructions") or "").strip()
         if verbatim:
-            curated = verbatim
+            # Fragments are joined with ". ", so drop their own trailing
+            # full stops (instructions and hero descriptions usually end in one).
+            curated = verbatim.rstrip(". ")
             tags = (new_row.get("hero_tags") or "").strip()
             if tags:
                 heroes = load_heroes()
@@ -3213,14 +3239,14 @@ def build_new_shot_row(rows, fieldnames, data):
                         if h.get("name", "") in [t.strip() for t in tags.split(",")] or h.get("id", "") in [t.strip() for t in tags.split(",")]:
                             desc = (h.get("description") or "").strip()
                             if desc:
-                                curated += ". Keep this element exactly consistent — " + desc
+                                curated += ". Keep this element exactly consistent — " + desc.rstrip(". ")
             lens = (new_row.get("lens") or "28mm").strip()
             if lens:
                 curated += ". Shot with " + lens + " lens"
             loc = (new_row.get("location") or "").strip()
             if loc:
                 curated += ". " + loc
-            curated += ". Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film. Scope " + (new_row.get("aspect_ratio") or "2.39:1").strip() + ". No text, no watermark, no logos."
+            curated += ". " + style_suffix(new_row.get("aspect_ratio"))
             new_row["curated_description"] = curated
     # Insert after a specific row if after_file is provided
     after_file = (data.get("after_file") or "").strip()
@@ -3533,6 +3559,30 @@ def toolkit_to_fdx_text(filename, content):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+_GENERIC_CUES = {"MAN", "WOMAN", "VOICE", "ALL", "BOTH", "EVERYONE", "CROWD", "GIRL",
+                 "BOY", "KID", "DRIVER", "VOICES", "OFFICER", "COP", "NURSE", "DOCTOR"}
+
+
+def _name_in_text(name, text):
+    return re.search(r"(?<![\w'])%s(?![\w'])" % re.escape(name), text, re.I) is not None
+
+
+def add_action_characters(scenes):
+    """A character who only appears in action ('BEN wakes', 'Ben stands')
+    has no dialogue cue in that scene. Add every character the draft knows
+    from its cues whenever their name appears in a scene's text."""
+    known = []
+    for s in scenes:
+        for c in s["characters"]:
+            if c not in known and len(c) >= 3 and c not in _GENERIC_CUES:
+                known.append(c)
+    for s in scenes:
+        for c in known:
+            if c not in s["characters"] and _name_in_text(c, s["text"]):
+                s["characters"].append(c)
+    return scenes
+
+
 def parse_screenplay_file(filename, content):
     ext = os.path.splitext(filename or "")[1].lower()
     if ext == ".fdx":
@@ -3546,7 +3596,7 @@ def parse_screenplay_file(filename, content):
                        "a PDF export, or Fountain (.fountain) file", 400)
     if not scenes:
         raise ApiError("No scenes found in %s" % filename, 400)
-    return merge_unnumbered_headings(scenes)
+    return add_action_characters(merge_unnumbered_headings(scenes))
 
 
 def _norm_text(s):
@@ -3693,6 +3743,110 @@ def string_capwords(s):
     return string.capwords(s.lower())
 
 
+# -- Hero assets for a scene ---------------------------------------------------
+# Character variants say which scenes they cover ("VARIANT — ... (Sc. 11–21)",
+# "Sc. 5, 8, 42"), so the right costume can be picked per scene.
+_SC_REF_RE = re.compile(r"\bSc\.?\s*((?:\d+[A-Za-z]?(?:\s*[–-]\s*\d+[A-Za-z]?)?\s*,?\s*)+)")
+
+
+def hero_scene_ranges(hero):
+    ranges = []
+    for m in _SC_REF_RE.finditer(hero.get("description") or ""):
+        for part in m.group(1).split(","):
+            nums = [int(n) for n in re.findall(r"\d+", part)]
+            if len(nums) == 1:
+                ranges.append((nums[0], nums[0]))
+            elif len(nums) >= 2:
+                ranges.append((min(nums[:2]), max(nums[:2])))
+    return ranges
+
+
+def hero_covers_scene(hero, scene_number):
+    m = re.match(r"\d+", str(scene_number or "").strip())
+    if not m:
+        return False
+    n = int(m.group(0))
+    return any(a <= n <= b for a, b in hero_scene_ranges(hero))
+
+
+def _norm_name(name):
+    name = re.sub(r"\([^)]*\)", "", name or "").strip().lower()
+    return re.sub(r"^the\s+", "", name).strip()
+
+
+def heroes_for_character(character, heroes):
+    """Character heroes whose base name ('Ben' in 'Ben — Cabin / Mechanic',
+    'Ben (base)') is this screenplay character ('BEN', 'THE WAIF')."""
+    want = _norm_name(character_cue_name(character))
+    out = []
+    for h in heroes:
+        if h.get("archived") or h.get("type") not in ("character", "character_variant"):
+            continue
+        base = _norm_name((h.get("name") or "").split(" — ")[0])
+        if base and base == want:
+            out.append(h)
+    return out
+
+
+def default_hero_for(character, scene_number, heroes):
+    """The variant covering this scene, else the one hero without a scene
+    list (the base look), else the only candidate. None when ambiguous."""
+    cands = heroes_for_character(character, heroes)
+    covering = [h for h in cands if hero_covers_scene(h, scene_number)]
+    if covering:
+        return covering[0]
+    plain = [h for h in cands if not hero_scene_ranges(h)]
+    if len(plain) == 1:
+        return plain[0]
+    return cands[0] if len(cands) == 1 else None
+
+
+_STOP = {"the", "and", "with", "from", "int", "ext", "day", "night", "room", "house"}
+
+
+def scene_hero_options(scene, heroes, limit=14):
+    """What the setup model may tag: every character variant for the
+    scene's characters (with the scene-appropriate default marked), plus
+    location and prop heroes whose name words appear in the scene."""
+    options, seen = [], set()
+
+    def add(h, role, default=False):
+        if h["id"] in seen:
+            return
+        seen.add(h["id"])
+        options.append({"id": h["id"], "name": h.get("name", ""), "role": role,
+                        "default": default,
+                        "summary": re.sub(r"\s+", " ", h.get("description") or "")[:220]})
+
+    text = ((scene.get("slugline") or "") + " " + (scene.get("text") or "")).lower()
+    chars = list(scene.get("characters") or [])
+    # Characters named only in the action still need their look.
+    for h in heroes:
+        if h.get("archived") or h.get("type") not in ("character", "character_variant"):
+            continue
+        base = re.sub(r"\([^)]*\)", "", (h.get("name") or "").split(" — ")[0]).strip()
+        base = re.sub(r"^the\s+", "", base, flags=re.I)
+        if (len(base) >= 3 and base.upper() not in _GENERIC_CUES and _name_in_text(base, text)
+                and not any(_norm_name(c) == _norm_name(base) for c in chars)):
+            chars.append(base.upper())
+    for c in chars:
+        best = default_hero_for(c, scene["number"], heroes)
+        for h in heroes_for_character(c, heroes):
+            add(h, "character: " + c, default=h is best)
+    extra = []
+    for h in heroes:
+        if h.get("archived") or h.get("type") not in ("location", "prop"):
+            continue
+        words = [w for w in re.findall(r"[a-z][a-z'\-]{3,}", (h.get("name") or "").lower())
+                 if w not in _STOP]
+        hits = sum(1 for w in words if w in text)
+        if hits:
+            extra.append((-hits, h))
+    for _, h in sorted(extra, key=lambda x: x[0])[:limit]:
+        add(h, h.get("type"))
+    return options
+
+
 # -- Automatic setups ----------------------------------------------------------
 # A text model proposes camera setups for one scene; nothing is written until
 # the user picks which to add, and adding never renders images.
@@ -3703,7 +3857,8 @@ SETUP_SYSTEM = (
     "You are a storyboard artist working with a film director, breaking one "
     "screenplay scene into camera setups to storyboard. Reply with JSON only: "
     '{"reason": string, "setups": [{"framing": string, "lens": string, '
-    '"characters": [string], "beat": string, "instructions": string}]}.\n'
+    '"characters": [string], "heroes": [string], "beat": string, '
+    '"instructions": string}]}.\n'
     "Rules:\n"
     "- A setup is a distinct camera position and framing. Use as few as the "
     "scene needs: ONE when it is a single moment or one continuous action; "
@@ -3719,6 +3874,11 @@ SETUP_SYSTEM = (
     "POV, two-shot, aerial. lens: a focal length such as 24mm, 35mm, 85mm.\n"
     "- characters: names exactly as in the scene's character list, only "
     "those visible in the frame. beat: the moment covered, in a few words.\n"
+    "- heroes: ids from hero_assets of what is visible in the frame. For a "
+    "visible character pick the variant that fits this scene (default: true "
+    "marks the one whose scene list covers it). Only offered ids.\n"
+    "- Keep continuity with previous_scene and next_scene, and compose for "
+    "the project's aspect_ratio and look.\n"
     "- reason: one sentence on why this many setups.")
 
 
@@ -3737,7 +3897,30 @@ def setup_scene(scene_number):
     return {"number": sc, "slugline": label, "characters": [], "text": text}
 
 
-def build_setup_request(scene, existing, model=None):
+SETUP_NEIGHBOUR_CHARS = 1500
+
+
+def neighbour_scenes(number):
+    """(previous, next) scene dicts from the imported draft, or None."""
+    sp = load_screenplay()
+    scenes = sp["scenes"] if sp else []
+    idx = next((i for i, s in enumerate(scenes) if s["number"] == number), None)
+    if idx is None:
+        return None, None
+    prev = scenes[idx - 1] if idx > 0 else None
+    nxt = scenes[idx + 1] if idx + 1 < len(scenes) else None
+    return prev, nxt
+
+
+def _brief_scene(s):
+    if not s:
+        return None
+    return {"scene": s["number"], "heading": s.get("slugline", ""),
+            "text": (s.get("text") or "")[:SETUP_NEIGHBOUR_CHARS]}
+
+
+def build_setup_request(scene, existing, model=None, heroes=None, neighbours=(None, None),
+                        project=None):
     """Chat request for one scene's setups — pure, so it is testable."""
     brief = {
         "scene": scene["number"],
@@ -3745,6 +3928,10 @@ def build_setup_request(scene, existing, model=None):
         "characters": scene.get("characters") or [],
         "text": (scene.get("text") or "")[:SETUP_SCENE_CHARS],
         "existing_storyboards": existing,
+        "hero_assets": heroes or [],
+        "previous_scene": _brief_scene(neighbours[0]),
+        "next_scene": _brief_scene(neighbours[1]),
+        "project": project or {},
     }
     return {"model": model or SETUP_MODEL,
             "response_format": {"type": "json_object"},
@@ -3753,7 +3940,7 @@ def build_setup_request(scene, existing, model=None):
                          {"role": "user", "content": json.dumps(brief, ensure_ascii=False)}]}
 
 
-def parse_setup_response(resp, scene):
+def parse_setup_response(resp, scene, hero_options=None):
     try:
         data = json.loads(resp["choices"][0]["message"]["content"])
     except (KeyError, IndexError, TypeError, ValueError):
@@ -3773,7 +3960,20 @@ def parse_setup_response(resp, scene):
             name = character_cue_name(str(c))
             if name and (not allowed or name in allowed) and name not in chars:
                 chars.append(name)
+        offered = {o["id"]: o for o in hero_options or []}
+        picked = [h for h in (item.get("heroes") or []) if isinstance(h, str) and h in offered]
+        # A visible character always carries a look: if the model didn't tag
+        # one of theirs, use the variant that covers this scene.
+        for c in chars:
+            role = "character: " + c
+            if not any(offered[h]["role"] == role for h in picked):
+                default = next((o["id"] for o in offered.values()
+                                if o["role"] == role and o["default"]), None)
+                if default:
+                    picked.append(default)
+        picked = list(dict.fromkeys(picked))
         setups.append({
+            "heroes": [{"id": h, "name": offered[h]["name"]} for h in picked],
             "framing": str(item.get("framing") or "").strip()[:40],
             "lens": str(item.get("lens") or "").strip()[:40],
             "beat": str(item.get("beat") or "").strip()[:120],
@@ -3794,12 +3994,16 @@ def suggest_setups(scene_number, rows):
     key = get_openai_key()
     if not key:
         raise ApiError("OpenAI key not found - set OPENAI_API_KEY", 500)
+    hero_options = scene_hero_options(scene, load_heroes())
+    body = build_setup_request(
+        scene, existing, heroes=hero_options, neighbours=neighbour_scenes(scene["number"]),
+        project={"aspect_ratio": project_aspect(), "look": project_look()})
     resp = _generic_http_json(
         "https://api.openai.com/v1/chat/completions",
-        data=json.dumps(build_setup_request(scene, existing)).encode(),
+        data=json.dumps(body).encode(),
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
         timeout=120)
-    result = parse_setup_response(resp, scene)
+    result = parse_setup_response(resp, scene, hero_options)
     result["existing"] = len(existing)
     return result
 
@@ -5013,10 +5217,7 @@ def build_generation_prompt(shot):
         parts.append(loc)
     for frag in hero_fragments(shot):
         parts.append("Keep this element exactly consistent — " + frag)
-    parts.append("Desaturated palette, cool shadows")
-    parts.append("Photorealistic cinematic still from an indie horror film")
-    ratio = (shot.get("aspect_ratio") or "2.39:1").strip()
-    parts.append("Scope " + ratio + ". No text, no watermark, no logos.")
+    parts.append(style_suffix(shot.get("aspect_ratio")))
     return ". ".join(parts)
 
 
@@ -5522,7 +5723,7 @@ class Handler(BaseHTTPRequestHandler):
                 "projects": list_projects(),
                 "active": proj.get("name", ""),
                 "settings": {k: proj.get(k, "") for k in
-                             ("quality", "model", "file_prefix", "canon_dir")},
+                             PROJECT_SETTING_KEYS},
                 "models": [{"id": mid, "label": IMAGE_MODELS[mid]["label"]}
                            for mid in IMAGE_MODELS],
                 "qualities": list(QUALITY_LEVELS),
@@ -7076,6 +7277,7 @@ class Handler(BaseHTTPRequestHandler):
         if status != "pending":
             raise ApiError("New setups are always pending", 400)
         prefix = active_project().get("file_prefix") or "shot"
+        heroes_by_id = {h.get("id"): h for h in load_heroes() if not h.get("archived")}
         created = []
         with CSV_LOCK:
             rows, fieldnames = read_csv()
@@ -7091,11 +7293,15 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("Each setup needs instructions", 400)
                 chars = [string_capwords(character_cue_name(str(c)))
                          for c in item.get("characters") or [] if str(c).strip()]
+                hero_ids = [h.get("id") if isinstance(h, dict) else h
+                            for h in item.get("heroes") or []]
+                tags = [heroes_by_id[h]["name"] for h in hero_ids if h in heroes_by_id]
                 row, pos = build_new_shot_row(rows, fieldnames, {
                     "scene_number": scene["number"],
                     "verbatim_instructions": instructions,
                     "lens": str(item.get("lens") or "").strip(),
                     "characters": ", ".join(chars),
+                    "hero_tags": ", ".join(tags),
                     "status": status,
                     "output_file": "%s_sc_%s_v1.png" % (prefix, _slug(scene["number"]) or "x"),
                     "after_file": after,
@@ -7227,8 +7433,7 @@ class Handler(BaseHTTPRequestHandler):
         settings = load_project(name)
         self._json({"ok": True, "name": name,
                     "settings": {k: settings.get(k, "") for k in
-                                 ("quality", "model", "file_prefix",
-                                  "canon_dir")}})
+                                 PROJECT_SETTING_KEYS}})
 
     def api_project_update(self, data):
         """Persist one project setting (quality / model / file_prefix) —
@@ -7237,8 +7442,13 @@ class Handler(BaseHTTPRequestHandler):
         can only be set via the --canon-dir CLI flag."""
         field = data.get("field")
         value = str(data.get("value", "") or "").strip()
-        if field not in ("quality", "model", "file_prefix"):
+        if field not in ("quality", "model", "file_prefix", "look", "aspect_ratio"):
             raise ApiError("Unknown project setting: %r" % field)
+        if field == "look" and len(value) > 600:
+            raise ApiError("Keep the look under 600 characters")
+        if field == "aspect_ratio" and value and not re.fullmatch(
+                r"\d+(\.\d+)?:\d+(\.\d+)?", value):
+            raise ApiError("Aspect ratio looks like 2.39:1 or 16:9")
         if field == "quality" and value not in QUALITY_LEVELS:
             raise ApiError("Quality must be one of: "
                            + ", ".join(QUALITY_LEVELS))
@@ -7265,8 +7475,7 @@ class Handler(BaseHTTPRequestHandler):
         save_settings(persisted)
         self._json({"ok": True,
                     "settings": {k: settings.get(k, "") for k in
-                                 ("quality", "model", "file_prefix",
-                                  "canon_dir")}})
+                                 PROJECT_SETTING_KEYS}})
 
 
 Handler.POST_ROUTES = {

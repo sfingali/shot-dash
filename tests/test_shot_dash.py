@@ -3112,7 +3112,7 @@ def test_suggest_setups_sends_scene_and_existing_and_parses(screenplay_project, 
     assert brief["existing_storyboards"] == []  # the fixture's rows have no instructions
     assert sent["body"]["response_format"] == {"type": "json_object"}
     assert result["reason"] == "Two beats." and result["model"] == "gpt-4o-test"
-    assert result["setups"] == [{"framing": "wide", "lens": "24mm", "beat": "waking",
+    assert result["setups"] == [{"heroes": [], "framing": "wide", "lens": "24mm", "beat": "waking",
                                  "characters": ["BEN"],
                                  "instructions": "Ben wakes in a cheap motel bed."}]
 
@@ -3414,3 +3414,115 @@ def test_retired_statuses_migrate_and_are_refused(screenplay_project):
     assert by == {"a.png": "generated", "b.png": "pending", "c.png": "pending"}
     with pytest.raises(shot_dash.ApiError, match="Status must be one of"):
         shot_dash.Handler.api_update(handler, {"output_file": "a.png", "field": "status", "value": "approved"})
+
+
+HEROES = [
+    {"id": "hero_1", "type": "character_variant", "name": "Ben — Motel / Divorce",
+     "description": "VARIANT — MOTEL / DIVORCE (Sc. 11–21): unshaven."},
+    {"id": "hero_2", "type": "character_variant", "name": "Ben — Cabin / Mechanic",
+     "description": "VARIANT — CABIN (Sc. 26–124): flannel."},
+    {"id": "hero_3", "type": "character", "name": "Marie — Domestic",
+     "description": "VARIANT — DOMESTIC (Sc. 5, 8, 42): cardigan."},
+    {"id": "hero_4", "type": "character", "name": "The Waif", "description": "Pale girl."},
+    {"id": "hero_5", "type": "location", "name": "The Motel — Exterior / Catwalk",
+     "description": "Two-storey motel."},
+    {"id": "hero_6", "type": "prop", "name": "The Revolver", "description": "Heptagonal."},
+    {"id": "hero_7", "type": "character", "name": "Ben (base)", "description": "x", "archived": True},
+]
+
+
+def test_hero_defaults_follow_variant_scene_lists():
+    assert shot_dash.hero_scene_ranges(HEROES[2]) == [(5, 5), (8, 8), (42, 42)]
+    pick = lambda c, sc: (shot_dash.default_hero_for(c, sc, HEROES) or {}).get("id")
+    assert pick("BEN", "12A") == "hero_1"
+    assert pick("BEN (V.O.)", "30") == "hero_2"
+    assert pick("BEN", "500") is None        # two variants, neither covers it
+    assert pick("WAIF", "3") == "hero_4" and pick("THE WAIF", "3") == "hero_4"
+    assert pick("MARIE", "8") == "hero_3"
+
+
+def test_scene_hero_options_offer_variants_and_relevant_assets():
+    scene = {"number": "11", "slugline": "EXT. MOTEL - NIGHT", "characters": ["BEN"],
+             "text": "Ben checks the revolver."}
+    opts = {o["id"]: o for o in shot_dash.scene_hero_options(scene, HEROES)}
+    assert set(opts) == {"hero_1", "hero_2", "hero_5", "hero_6"}
+    assert opts["hero_1"]["default"] and not opts["hero_2"]["default"]
+    assert opts["hero_1"]["role"] == "character: BEN" and opts["hero_6"]["role"] == "prop"
+
+
+def test_parsed_setups_always_carry_a_look_for_visible_characters():
+    scene = {"number": "11", "slugline": "EXT. MOTEL", "characters": ["BEN", "MARIE"], "text": ""}
+    opts = shot_dash.scene_hero_options(scene, HEROES)
+    resp = _fake_setup_reply({"setups": [
+        {"instructions": "Ben alone.", "characters": ["BEN"], "heroes": ["hero_6", "bogus"]},
+        {"instructions": "Ben, cabin look.", "characters": ["BEN"], "heroes": ["hero_2"]}]})
+    setups = shot_dash.parse_setup_response(resp, scene, opts)["setups"]
+    assert [h["id"] for h in setups[0]["heroes"]] == ["hero_1"]   # unknown ids dropped, default added
+    assert [h["id"] for h in setups[1]["heroes"]] == ["hero_2"]   # the model's variant choice kept
+
+
+def test_setup_request_includes_neighbours_and_project_look():
+    scene = {"number": "11", "slugline": "INT. A", "characters": [], "text": "now"}
+    body = shot_dash.build_setup_request(
+        scene, [], heroes=[{"id": "hero_1"}],
+        neighbours=({"number": "10", "slugline": "INT. B", "text": "before " * 900}, None),
+        project={"aspect_ratio": "1.85:1", "look": "Warm 16mm."})
+    brief = json.loads(body["messages"][1]["content"])
+    assert brief["previous_scene"]["scene"] == "10" and brief["next_scene"] is None
+    assert len(brief["previous_scene"]["text"]) == shot_dash.SETUP_NEIGHBOUR_CHARS
+    assert brief["project"] == {"aspect_ratio": "1.85:1", "look": "Warm 16mm."}
+    assert brief["hero_assets"] == [{"id": "hero_1"}]
+
+
+def test_created_setups_tag_their_heroes(screenplay_project, monkeypatch):
+    handler, project, _ = screenplay_project
+    shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
+        handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
+    monkeypatch.setattr(shot_dash, "load_heroes", lambda: HEROES)
+    result = shot_dash.Handler.POST_ROUTES["/api/screenplay/setups/create"](handler, {
+        "scene": "11", "setups": [{"instructions": "Wide.", "characters": ["BEN"],
+                                   "heroes": [{"id": "hero_1"}, "hero_6", "hero_7", "nope"]}]})
+    row = next(r for r in shot_dash.read_csv()[0] if r["output_file"] == result["created"][0])
+    assert row["hero_tags"] == "Ben — Motel / Divorce, The Revolver"   # archived/unknown ignored
+    assert "Keep this element exactly consistent — VARIANT — MOTEL / DIVORCE (Sc. 11–21): unshaven. " in row["curated_description"]
+    assert ".." not in row["curated_description"]
+
+
+def test_style_suffix_keeps_the_original_house_style_by_default(presentations_project):
+    assert shot_dash.style_suffix() == (
+        "Desaturated palette, cool shadows. Photorealistic cinematic still from an indie "
+        "horror film. Scope 2.39:1. No text, no watermark, no logos.")
+    assert shot_dash.style_suffix("16:9").endswith("Aspect ratio 16:9. No text, no watermark, no logos.")
+
+
+@pytest.mark.parametrize("field,value,ok", [
+    ("look", "Warm 16mm grain, golden hour.", True),
+    ("aspect_ratio", "1.85:1", True),
+    ("aspect_ratio", "wide", False),
+    ("look", "x" * 601, False),
+])
+def test_project_look_settings(presentations_project, field, value, ok):
+    handler, _ = presentations_project
+    if ok:
+        shot_dash.Handler.api_project_update(handler, {"field": field, "value": value})
+        assert handler.payload["settings"][field] == value
+    else:
+        with pytest.raises(shot_dash.ApiError):
+            shot_dash.Handler.api_project_update(handler, {"field": field, "value": value})
+
+
+def test_action_only_characters_are_detected():
+    text = ("INT. A - DAY #1#\n\nBEN\nHi.\n\nMARIE\nHi.\n\n"
+            "EXT. B - DAY #2#\n\nBen walks alone. Marie's car is gone. A MAN waves.\n\n"
+            "MAN\nHey.\n")
+    scenes = shot_dash.parse_screenplay_file("x.fountain", text)
+    assert scenes[0]["characters"] == ["BEN", "MARIE"]
+    assert scenes[1]["characters"] == ["MAN", "BEN"]   # Marie's is possessive, MAN stays a cue only
+
+
+def test_hero_options_include_characters_named_in_action():
+    scene = {"number": "11", "slugline": "INT. MOTEL", "characters": [],
+             "text": "Ben wakes. The Waif watches."}
+    opts = {o["id"]: o for o in shot_dash.scene_hero_options(scene, HEROES)}
+    assert {"hero_1", "hero_2", "hero_4"} <= set(opts)
+    assert opts["hero_1"]["default"] and opts["hero_4"]["default"]
