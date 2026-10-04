@@ -17,6 +17,7 @@ generic/
 # Temporary tools
 .check.js
 .audit_*
+debug_*
 
 # Python
 __pycache__/
@@ -28,3 +29,6 @@ __pycache__/
 # Presentations: per-project user data
 projects/*/presentations.json
 projects/*/exports/
+
+# Local secrets (API keys)
+.env
