@@ -7,6 +7,7 @@ socket.
 
 import base64
 import csv
+import io
 import os
 import json
 import threading
@@ -2817,3 +2818,51 @@ def test_ref_move_survives_corrupt_presentations_store(presentations_project, tm
     shot_dash.Handler.api_ref_move(handler, {"file": "a/x.png", "category": "b"})
     assert (refs / "b" / "x.png").is_file()
     assert path.read_text() == "{bad"
+
+
+def test_glyphless_font_is_valid_truetype():
+    from PIL import ImageFont
+    ttf = shot_dash._glyphless_ttf()
+    font = ImageFont.truetype(io.BytesIO(ttf), 20)
+    assert font.getlength("abc") == 30  # every char is the blank 500-unit glyph
+
+
+def test_presentation_pdf_has_searchable_text_in_any_script(
+    presentations_project, tmp_path
+):
+    import shutil
+    import subprocess
+    from PIL import Image
+
+    handler, _ = presentations_project
+    Image.new("RGB", (100, 100), "green").save(tmp_path / "first" / "frames" / "ok.png")
+    pid = presentation_post(handler, name="Обзор 第一幕")["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["ok.png"])
+    presentation_post(handler, "caption", id=pid, file="ok.png", caption="Кадр — 日本語 🎬")
+    result = shot_dash.Handler.POST_ROUTES["/api/presentations/export"](handler, {"id": pid})
+    data = (tmp_path / "first" / result["pdf"]).read_bytes()
+    assert b"3 Tr" in data and b"/ToUnicode" in data
+    for ch in "ОК第日🎬":
+        assert ch.encode("utf-16-be").hex().upper().encode() in data
+    if shutil.which("pdftotext"):
+        text = subprocess.run(["pdftotext", str(tmp_path / "first" / result["pdf"]), "-"],
+                              capture_output=True, text=True, check=True).stdout
+        assert "Обзор 第一幕" in text
+        assert "Кадр — 日本語 🎬" in text
+        assert "ok.png" in text
+
+
+def test_font_for_text_falls_back_for_missing_glyphs(monkeypatch):
+    from PIL import ImageFont
+    import glob
+    candidates = [p for p in glob.glob("/usr/share/fonts/**/*", recursive=True)
+                  if p.endswith((".ttf", ".ttc", ".otf"))
+                  and ("wqy" in p or "CJK" in p or "ipa" in p.lower())]
+    if not candidates or not os.path.exists(shot_dash.PRESENTATION_FONTS[0]):
+        pytest.skip("needs DejaVu and a CJK font")
+    monkeypatch.setattr(shot_dash, "PRESENTATION_FALLBACK_FONTS", tuple(candidates))
+    base = ImageFont.truetype(shot_dash.PRESENTATION_FONTS[0], 25)
+    cache = {}
+    assert shot_dash._font_for_text("Plain Latin, Кириллица", base, cache) is base
+    alt = shot_dash._font_for_text("日本語", base, cache)
+    assert alt is not base and alt.path in candidates
