@@ -31,6 +31,13 @@ Suggested badges (add once hosted / published):
 - **Consistent characters and locations** — canonical "hero" descriptions are injected into generation prompts so recurring subjects stay visually coherent.
 - **Keyboard-first workflow** — `a` approve, `g` generate, `e` edit, `d` duplicate, `/` search, `↑`/`↓` navigate, `?` help.
 
+### 📜 Screenplay drafts and setups
+
+- **Import a draft** — Storyboards › 📜 Screenplay takes a Final Draft `.fdx` (in Fade In: File › Export › Final Draft, with scene numbers on) or a `.fountain` file. A preview shows which scenes changed, were added or were cut, and which storyboards will be refreshed, before anything is written.
+- **Update the draft any time** — each import is kept byte-for-byte under `projects/<name>/screenplay/drafts/`. Existing storyboards keep their images, prompts and versions; their scene text follows the new draft, and so does their location unless you edited it.
+- **The draft is the canon** — scene lists, scene text, sluglines, character names and New-storyboard auto-fill all read the imported draft.
+- **Suggest setups** — ✦ Setups (in the viewer, or from New storyboard) asks a text model to break a scene into only the camera setups it needs, taking existing storyboards into account. Pick, edit and add them as pending storyboards; nothing is rendered until you generate. Model: `gpt-4o`, override with `SHOTDASH_SETUP_MODEL`.
+
 ### 🖼️ Reference image library
 
 - **Organized by type** — Characters, Locations, and Props tabs with automatic classification.
