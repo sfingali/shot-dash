@@ -1007,6 +1007,10 @@ def load_project(name):
         ensure_ref_categories()
     except Exception as e:
         print("Warning: category pre-population failed: %s" % e)
+    try:
+        ensure_board_invariants()
+    except Exception as e:
+        print("Warning: could not check the board: %s" % e)
     save_active_name(name)
     return settings
 
@@ -2266,7 +2270,7 @@ CSV_COLUMNS = [
     "characters", "location", "generation_method", "iteration_count",
     "source_frame", "estimated_cost", "prompt", "output_file", "status",
     "created_at", "endpoint", "version_history", "hero_tags", "shotlist_ref",
-    "carry_over",
+    "carry_over", "scene_order",
 ]
 
 
@@ -2415,6 +2419,11 @@ def _write_csv_file(path, rows, fieldnames):
 
 def write_csv(rows, fieldnames):
     # REQUIRES: CSV_LOCK held by caller.
+    # Last line of defence for the identity invariant: whatever path wrote
+    # it, a repeated output_file is split (with its own copy of the image)
+    # before it reaches disk.
+    for old, new in fix_duplicate_files(rows):
+        print("Duplicate output_file %s: second row renamed to %s" % (old, new))
     _write_csv_file(csv_path(), rows, fieldnames)
 
 
@@ -2425,6 +2434,172 @@ def csv_bytes(rows, fieldnames):
     w.writeheader()
     w.writerows(rows)
     return buf.getvalue().encode()
+
+
+# -- Board identity and order ----------------------------------------------------
+# shot_number is a storyboard's permanent, cumulative ID: unique across the
+# board, assigned once (max + 1) and never renumbered or reused. The board is
+# shown in screenplay scene order, then by scene_order within each scene;
+# reordering only ever rewrites scene_order inside one scene. output_file is
+# a row's identity key and must be unique (blank is allowed).
+def _num(v, default=None):
+    try:
+        return float(str(v).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def next_shot_number(rows):
+    numbers = [n for n in (_num(r.get("shot_number")) for r in rows) if n is not None]
+    return int(max(numbers, default=0)) + 1
+
+
+def scene_rank_map():
+    """{scene number: position} in screenplay order, if a draft or canon is known."""
+    try:
+        scenes = canon_scenes()
+    except Exception:
+        scenes = []
+    return {str(s["id"]).strip().upper(): i for i, s in enumerate(scenes)}
+
+
+def _natural_scene(sc):
+    m = re.match(r"(\d+)(.*)", sc)
+    return (int(m.group(1)), m.group(2)) if m else (10 ** 9, sc)
+
+
+def scene_sort_key(scene, ranks=None):
+    """Draft scenes by draft position; others just after the nearest draft
+    scene numerically before them (same rule as sceneRank in index.html)."""
+    sc = (scene or "").strip().upper()
+    if not sc:
+        return (10 ** 9, 0, "")
+    ranks = ranks or {}
+    if sc in ranks:
+        return (ranks[sc], 0, "")
+    nat = _natural_scene(sc)
+    after = max((i for k, i in ranks.items() if _natural_scene(k) < nat), default=-1)
+    return (after + 0.5,) + nat
+
+
+def board_sort_key(row, ranks=None, index=0):
+    return (scene_sort_key(row.get("scene_number"), ranks),
+            _num(row.get("scene_order"), 10 ** 9),
+            _num(row.get("shot_number"), 10 ** 9), index)
+
+
+def scene_rows(rows, scene):
+    sc = (scene or "").strip().upper()
+    return [r for r in rows if (r.get("scene_number") or "").strip().upper() == sc]
+
+
+def place_in_scene(rows, row, after=None):
+    """Give row a scene_order in its scene: right after `after` (a row in the
+    same scene), else at the end. Later rows in the scene shift down one."""
+    peers = [r for r in scene_rows(rows, row.get("scene_number")) if r is not row]
+    if after is not None and after in peers:
+        pos = _num(after.get("scene_order"), 0) + 1
+        for r in peers:
+            if _num(r.get("scene_order"), 0) >= pos:
+                r["scene_order"] = "%d" % (_num(r.get("scene_order"), 0) + 1)
+        row["scene_order"] = "%d" % pos
+    else:
+        row["scene_order"] = "%d" % (int(max((_num(r.get("scene_order"), 0) for r in peers),
+                                             default=0)) + 1)
+
+
+def _copy_frame(src_name, new_name):
+    """Copy a frame image to a new name (never move or delete)."""
+    fd = frames_dir()
+    src = safe_path(fd, src_name) or find_in_tree(fd, os.path.basename(src_name))
+    if src and os.path.isfile(src):
+        dest = os.path.join(os.path.dirname(src), os.path.basename(new_name))
+        if not os.path.exists(dest):
+            shutil.copy2(src, dest)
+        return True
+    return False
+
+
+def fix_duplicate_files(rows):
+    """Give every repeat of an output_file its own name and its own copy of
+    the image, so two storyboards never share one identity. The first row
+    keeps the name. Returns [(old, new), ...]."""
+    taken = {(r.get("output_file") or "").strip() for r in rows}
+    seen, fixed = set(), []
+    for r in rows:
+        of = (r.get("output_file") or "").strip()
+        if not of:
+            continue
+        if of not in seen:
+            seen.add(of)
+            continue
+        base, ext = os.path.splitext(of)
+        n = 2
+        while True:
+            new = "%s_dup%d%s" % (base, n, ext)
+            if new not in taken and not os.path.exists(os.path.join(frames_dir(), new)):
+                break
+            n += 1
+        _copy_frame(of, new)
+        r["output_file"] = new
+        taken.add(new)
+        fixed.append((of, new))
+    return fixed
+
+
+def normalize_board(rows):
+    """Bring a board up to the invariants above. Idempotent; returns what it
+    changed. Per scene, scene_order follows the old shot numbers; shot
+    numbers, if not already unique, are renumbered once in board order."""
+    report = {"duplicates": fix_duplicate_files(rows), "renumbered": 0, "ordered": 0}
+    by_scene = {}
+    for i, r in enumerate(rows):
+        by_scene.setdefault((r.get("scene_number") or "").strip().upper(), []).append((i, r))
+    for members in by_scene.values():
+        orders = [_num(r.get("scene_order")) for _, r in members]
+        if all(o is not None for o in orders) and len(set(orders)) == len(orders):
+            continue
+        members.sort(key=lambda ir: (_num(ir[1].get("scene_order"), 10 ** 9),
+                                     _num(ir[1].get("shot_number"), 10 ** 9), ir[0]))
+        for pos, (_, r) in enumerate(members, 1):
+            if r.get("scene_order") != str(pos):
+                r["scene_order"] = str(pos)
+                report["ordered"] += 1
+    numbers = [_num(r.get("shot_number")) for r in rows]
+    if rows and (None in numbers or len(set(numbers)) != len(numbers)):
+        ranks = scene_rank_map()
+        ordered = sorted(enumerate(rows), key=lambda ir: board_sort_key(ir[1], ranks, ir[0]))
+        for n, (_, r) in enumerate(ordered, 1):
+            if r.get("shot_number") != str(n):
+                r["shot_number"] = str(n)
+                report["renumbered"] += 1
+    return report
+
+
+def ensure_board_invariants():
+    """Run normalize_board on the active project's CSV. Before the first
+    write that renumbers or renames, the untouched CSV is kept beside it as
+    <name>.before-board-fix-<time>.csv (outside the pruned backup folder)."""
+    with CSV_LOCK:
+        rows, fieldnames = read_csv()
+        if not rows:
+            return None
+        before = [dict(r) for r in rows]
+        report = normalize_board(rows)
+        if rows == before:
+            return report
+        path = csv_path()
+        keep = "%s.before-board-fix-%s.csv" % (os.path.splitext(path)[0],
+                                               time.strftime("%Y%m%d-%H%M%S"))
+        if os.path.exists(path) and (report["renumbered"] or report["duplicates"]):
+            shutil.copy2(path, keep)
+            report["kept"] = keep
+        write_csv(rows, fieldnames)
+    if report["duplicates"] or report["renumbered"]:
+        print("Board fixed: %d duplicate file name(s) %s, %d shot number(s) renumbered%s"
+              % (len(report["duplicates"]), report["duplicates"], report["renumbered"],
+                 " (original kept at %s)" % report["kept"] if report.get("kept") else ""))
+    return report
 
 
 def find_row_by_file(rows, output_file):
@@ -2997,10 +3172,8 @@ def build_new_shot_row(rows, fieldnames, data):
         new_row["model"] = DEFAULT_MODEL
     if not new_row.get("created_at"):
         new_row["created_at"] = time.strftime("%Y-%m-%d")
-    sc = new_row.get("scene_number", "")
-    existing = [safe_int(r.get("shot_number")) for r in rows
-                if r.get("scene_number") == sc]
-    new_row["shot_number"] = str(max(existing) + 1 if existing else 1)
+    # Permanent cumulative ID — see "Board identity and order".
+    new_row["shot_number"] = str(next_shot_number(rows))
     # Uniquify the output filename — duplicate output_files would
     # break file-keyed lookups everywhere else.
     of = (new_row.get("output_file") or "").strip()
@@ -3041,11 +3214,14 @@ def build_new_shot_row(rows, fieldnames, data):
     # Insert after a specific row if after_file is provided
     after_file = (data.get("after_file") or "").strip()
     pos = len(rows)
+    after_row = None
     if after_file:
         for i, r in enumerate(rows):
             if (r.get("output_file") or "").strip() == after_file:
                 pos = i + 1
+                after_row = r
                 break
+    place_in_scene(rows, new_row, after_row)
     return new_row, pos
 
 
@@ -5581,105 +5757,36 @@ class Handler(BaseHTTPRequestHandler):
                 sem.release()
 
     # === SHOT CSV ENDPOINTS (reorder / create / update / archive) ===
-    def api_reorder(self, data):
-        """Reorder within a visible subset: the listed rows exchange their
-        existing shot_number values to match the new order; every row not
-        listed keeps its number. Use /api/reorder_all to renumber the whole
-        board."""
-        order = data.get("order") or []
+    def api_reorder_scene(self, data):
+        """Reorder storyboards within one scene: 'order' lists the rows (by
+        output_file, or {row_index} for rows without one) in their new order.
+        They exchange their existing scene_order positions, so a filtered
+        subset reorders among itself; shot numbers never change."""
+        order = data.get("order")
+        if not isinstance(order, list) or not order:
+            raise ApiError("Missing order")
         with CSV_LOCK:
             rows, fieldnames = read_csv()
-            by_file = {}
-            for r in rows:
-                by_file.setdefault((r.get("output_file") or "").strip(), r)
-            # Each order item is either an output_file string or a
-            # {"row_index": n} dict for rows whose output_file is blank.
-            def resolve_item(item):
-                if isinstance(item, dict):
-                    try:
-                        return resolve_row(rows, item)[1]
-                    except ApiError:
-                        return None
-                return by_file.get((item or "").strip())
             targets, seen = [], set()
             for item in order:
-                r = resolve_item(item)
-                if r is not None and id(r) not in seen:
+                try:
+                    _, r = resolve_row(rows, item if isinstance(item, dict)
+                                       else {"output_file": item})
+                except ApiError:
+                    continue
+                if id(r) not in seen:
                     seen.add(id(r))
                     targets.append(r)
             if not targets:
-                raise ApiError("No matching shots in order list")
-
-            def numkey(v):
-                try:
-                    return float(v)
-                except (TypeError, ValueError):
-                    return 0.0
-
-            numbers = sorted((r.get("shot_number") or "" for r in targets),
-                             key=numkey)
-            for r, n in zip(targets, numbers):
-                r["shot_number"] = n
+                raise ApiError("No matching storyboards in order list")
+            scenes = {(r.get("scene_number") or "").strip().upper() for r in targets}
+            if len(scenes) != 1:
+                raise ApiError("Storyboards can only be reordered within one scene", 400)
+            slots = sorted((_num(r.get("scene_order"), 10 ** 9) for r in targets))
+            for r, slot in zip(targets, slots):
+                r["scene_order"] = "%d" % slot if slot < 10 ** 9 else ""
             write_csv(rows, fieldnames)
         self._json({"ok": True, "reordered": len(targets)})
-
-    def api_reorder_all(self, data):
-        """Global sequential renumbering: 'order' lists output_files in the
-        new order; anything not listed is appended after."""
-        order = data.get("order") or []
-        with CSV_LOCK:
-            rows, fieldnames = read_csv()
-            by_file = {}
-            for r in rows:
-                by_file.setdefault((r.get("output_file") or "").strip(), r)
-            # Each order item is either an output_file string or a
-            # {"row_index": n} dict for rows whose output_file is blank.
-            def resolve_item(item):
-                if isinstance(item, dict):
-                    try:
-                        return resolve_row(rows, item)[1]
-                    except ApiError:
-                        return None
-                return by_file.get((item or "").strip())
-            n = 0
-            seen = set()
-            for item in order:
-                r = resolve_item(item)
-                if r is not None and id(r) not in seen:
-                    n += 1
-                    r["shot_number"] = str(n)
-                    seen.add(id(r))
-            for r in rows:
-                if id(r) not in seen:
-                    n += 1
-                    r["shot_number"] = str(n)
-            write_csv(rows, fieldnames)
-        self._json({"ok": True})
-
-    def api_shot_numbers(self, data):
-        """Set shot_number on rows by CSV index — the exact undo of a
-        reorder. Each item is {row_index, output_file, shot_number}; the
-        output_file must still match the row at that index, otherwise the
-        board changed since the snapshot and nothing is written (409)."""
-        items = data.get("items")
-        if not isinstance(items, list) or not items:
-            raise ApiError("Missing items")
-        with CSV_LOCK:
-            rows, fieldnames = read_csv()
-            updates = []
-            for item in items:
-                if not isinstance(item, dict):
-                    raise ApiError("Each item must be an object")
-                idx = item.get("row_index")
-                if not isinstance(idx, int) or not 0 <= idx < len(rows):
-                    raise ApiError("Row index out of range")
-                if (rows[idx].get("output_file") or "") != (item.get("output_file") or ""):
-                    raise ApiError("The board changed since then — can't undo safely", 409)
-                updates.append((rows[idx], str(item.get("shot_number") or "")))
-            for row, number in updates:
-                row["shot_number"] = number
-            write_csv(rows, fieldnames)
-        self._json({"ok": True, "updated": len(updates)})
 
     def api_create(self, data):
         with CSV_LOCK:
@@ -5713,7 +5820,18 @@ class Handler(BaseHTTPRequestHandler):
                 for j, other in enumerate(rows):
                     if j != idx and (other.get("output_file") or "").strip() == new_value.strip():
                         raise ApiError("Duplicate output_file: " + new_value, 409)
+            if field == "shot_number":
+                # shot_number is a permanent unique ID
+                if _num(new_value) is None:
+                    raise ApiError("Shot number must be a number")
+                for j, other in enumerate(rows):
+                    if j != idx and _num(other.get("shot_number")) == _num(new_value):
+                        raise ApiError("Shot %s already exists" % new_value, 409)
+            moved_scene = (field == "scene_number" and
+                           new_value.strip().upper() != (row.get("scene_number") or "").strip().upper())
             row[field] = new_value
+            if moved_scene:
+                place_in_scene(rows, row)   # joins the end of its new scene
             write_csv(rows, fieldnames)
         self._json({"ok": True})
 
@@ -5838,6 +5956,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError("File not in version history")
             if not frame_exists(swap_file):
                 raise ApiError("File not found on disk: " + swap_file)
+            for j, other in enumerate(rows):
+                if j != idx and (other.get("output_file") or "").strip() == swap_file:
+                    raise ApiError("Another storyboard is using %s — duplicate it "
+                                   "instead of swapping to it" % swap_file, 409)
             current = shot.get("output_file") or ""
             history.remove(swap_file)
             if current:
@@ -6063,7 +6185,8 @@ class Handler(BaseHTTPRequestHandler):
             new_row["output_file"] = new_of
             new_row["version_history"] = "[]"
             new_row["shotlist_ref"] = ""
-            new_row["shot_number"] = row.get("shot_number", "1")
+            new_row["shot_number"] = str(next_shot_number(rows))
+            place_in_scene(rows, new_row, after=row)
             new_row["created_at"] = time.strftime("%Y-%m-%d")
             src = None
             fd = frames_dir()
@@ -7134,7 +7257,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 Handler.POST_ROUTES = {
-    "/api/shot_numbers": Handler.api_shot_numbers,
     "/api/screenplay/preview": Handler.api_screenplay_preview,
     "/api/screenplay/import": Handler.api_screenplay_import,
     "/api/screenplay/setups": Handler.api_screenplay_setups,
@@ -7149,8 +7271,7 @@ Handler.POST_ROUTES = {
     "/api/presentations/export": Handler.api_presentations_export,
     "/api/jobs/start": Handler.api_jobs_start,
     "/api/jobs/resume": Handler.api_jobs_resume,
-    "/api/reorder": Handler.api_reorder,
-    "/api/reorder_all": Handler.api_reorder_all,
+    "/api/reorder_scene": Handler.api_reorder_scene,
     "/api/create": Handler.api_create,
     "/api/update": Handler.api_update,
     "/api/edit_text": Handler.api_edit_text,

@@ -1367,7 +1367,7 @@ const S = {
   selectedKeys: new Set(), // multi-select set for batch actions
   lastToggledKey: null, // anchor for shift+click range selection
   displayedKeys: [],    // current grid order, for keyboard navigation
-  sortCol: 'shot_number',
+  sortCol: 'board',   // scene order, then position within the scene
   sortDir: 1,
   shotView: 'grid',     // 'grid' (table) | 'board' (contact-sheet gallery)
   busyKeys: new Set(),  // shots with a generate/edit in flight
@@ -1412,8 +1412,8 @@ function setCarryOverModal(co){
     if (el) el.checked = (co && typeof co[f.key] === 'boolean') ? co[f.key] : true;
   });
 }
-const SHOT_COLS = ['shot_number','scene_number','status','characters','hero_tags','location','lens','generation_method','iteration_count','estimated_cost','verbatim_instructions','output_file'];
-const COL_LABELS = {shot_number:'#',scene_number:'Sc',status:'Status',characters:'Characters',hero_tags:'Heroes',location:'Location',lens:'Lens',generation_method:'Method',iteration_count:'v',estimated_cost:'$',verbatim_instructions:'Instructions',output_file:'File'};
+const SHOT_COLS = ['scene_number','shot_number','status','characters','hero_tags','location','lens','generation_method','iteration_count','estimated_cost','verbatim_instructions','output_file'];
+const COL_LABELS = {shot_number:'Shot',scene_number:'Scene',status:'Status',characters:'Characters',hero_tags:'Heroes',location:'Location',lens:'Lens',generation_method:'Method',iteration_count:'v',estimated_cost:'$',verbatim_instructions:'Instructions',output_file:'File'};
 const NUMERIC_COLS = new Set(['shot_number','scene_number','iteration_count','generation_number']);
 
 /* Duplicate output_file rows would otherwise collapse into one key, making
@@ -1967,6 +1967,7 @@ async function fetchCanon(){
     const d = await api('api/canon');
     S.canonScenes = d.scenes || [];
   } catch (e){ S.canonScenes = []; }
+  if ($('tabShots').classList.contains('active')) renderShots();   // board order follows the draft
   const dl = $('canonSceneList'); dl.innerHTML = '';
   S.canonScenes.forEach(sc => {
     const o = document.createElement('option');
@@ -2291,7 +2292,39 @@ function statusPill(st){
 function heroBadges(v){
   return splitTags(v).map(t => '<span class="badge">' + esc(heroLabel(t)) + '</span>').join('');
 }
+/* Board order: screenplay scene order (natural number order when there is
+   no draft), then scene_order within the scene, then shot ID. */
+function naturalScene(sc){
+  const m = sc.match(/^(\d+)(.*)$/);
+  return m ? [parseInt(m[1], 10), m[2]] : [1e9, sc];
+}
+function naturalLess(a, b){ return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]); }
+/* Draft scenes rank by their place in the draft. A scene the draft doesn't
+   have (cut, or no draft yet) sits just after the nearest draft scene that
+   comes before it numerically, so scene 14 stays between 12 and 15. */
+function sceneRank(sc){
+  sc = String(sc || '').trim().toUpperCase();
+  if (!sc) return [1e9, 0, ''];
+  if (!S._sceneRanks || S._sceneRanksFor !== S.canonScenes){
+    S._sceneRanks = new Map(S.canonScenes.map((x, i) => [String(x.id).toUpperCase(), i]));
+    S._sceneNatural = S.canonScenes.map((x, i) => [naturalScene(String(x.id).toUpperCase()), i]);
+    S._sceneRanksFor = S.canonScenes;
+  }
+  if (S._sceneRanks.has(sc)) return [S._sceneRanks.get(sc), 0, ''];
+  const nat = naturalScene(sc);
+  let after = -1;
+  for (const [k, i] of S._sceneNatural) if (naturalLess(k, nat) && i > after) after = i;
+  return [after + 0.5, nat[0], nat[1]];
+}
+function compareBoard(a, b){
+  const ra = sceneRank(a.s.scene_number), rb = sceneRank(b.s.scene_number);
+  for (let i = 0; i < 3; i++) if (ra[i] !== rb[i]) return ra[i] < rb[i] ? -1 : 1;
+  const oa = parseFloat(a.s.scene_order), ob = parseFloat(b.s.scene_order);
+  if ((oa || 0) !== (ob || 0)) return (isNaN(oa) ? 1e9 : oa) - (isNaN(ob) ? 1e9 : ob);
+  return (parseFloat(a.s.shot_number) || 0) - (parseFloat(b.s.shot_number) || 0);
+}
 function compareShots(a, b){
+  if (S.sortCol === 'board') return compareBoard(a, b) * S.sortDir;
   const col = S.sortCol;
   let av = a.s[col] || '', bv = b.s[col] || '';
   if (NUMERIC_COLS.has(col)){
@@ -2330,7 +2363,7 @@ function renderGrid(){
   const canReorder = reorderAllowed();
   $('thead').innerHTML = '<tr><th class="dragcol" title="' + escA(canReorder ? 'Drag ⠿ to change shot order' : REORDER_OFF_HINT) + '"></th><th style="width:44px"></th><th class="selcol"><input type="checkbox" class="selall" id="selAll" title="Select all" aria-label="Select all displayed storyboards"></th>' + SHOT_COLS.map(c =>
     '<th data-sort="' + c + '">' + (COL_LABELS[c] || c) +
-    (S.sortCol === c ? (S.sortDir > 0 ? ' ▴' : ' ▾') : '') + '</th>').join('') + '</tr>';
+    ((S.sortCol === c || (S.sortCol === 'board' && c === 'scene_number')) ? (S.sortDir > 0 ? ' ▴' : ' ▾') : '') + '</th>').join('') + '</tr>';
 
   if (!list.length){
     $('grid').innerHTML = '';
@@ -2380,6 +2413,7 @@ function renderGrid(){
   renderBatchBar();
 }
 function sortBy(c){
+  if (c === 'scene_number') c = 'board';   // the Scene header gives board order
   if (S.sortCol === c) S.sortDir = -S.sortDir; else { S.sortCol = c; S.sortDir = 1; }
   renderShots();
 }
@@ -2451,7 +2485,7 @@ function tileHtml(x){
   const s = x.s, key = x.key;
   // Prefer the 600px preview; fall back to the 200px grid thumb.
   const url = s._preview_url || s._frame_url || '';
-  const scShot = 'Sc ' + esc(s.scene_number || '—') + ' &middot; ' + esc(s.shot_number || '—');
+  const scShot = 'Sc ' + esc(s.scene_number || '—') + ' &middot; Shot ' + esc(s.shot_number || '—');
   const overlays = '<div class="ov ov-l"><span class="pill ov-pill">' + scShot + '</span></div>' +
     '<div class="ov ov-r">' + statusPill(s.status) + '</div>';
   const isSel = S.selectedKeys.has(key);
@@ -2756,8 +2790,8 @@ $('grid').addEventListener('click', e => {
    the table is in shot order (# ascending); otherwise the visible order is a
    different sort and saving it would renumber every shot to match. Every
    move can be undone from the toast. */
-const REORDER_OFF_HINT = 'Sort by # (click the # header) to reorder';
-function reorderAllowed(){ return S.sortCol === 'shot_number' && S.sortDir === 1; }
+const REORDER_OFF_HINT = 'Show board order (click the Scene header) to reorder';
+function reorderAllowed(){ return S.sortCol === 'board' && S.sortDir === 1; }
 function reorderPayload(keys){
   // Keep rows that have no output_file: address them by row_index instead of
   // dropping them, so a partial reorder doesn't silently renumber them to the end.
@@ -2767,26 +2801,29 @@ function reorderPayload(keys){
     return p.output_file !== undefined ? p.output_file : {row_index: p.row_index};
   }).filter(Boolean);
 }
+function sceneOfKey(k){
+  const f = shotByKey(k);
+  return f ? String(f.shot.scene_number || '').trim().toUpperCase() : null;
+}
 async function commitReorder(fromKey, toKey){
   if (!fromKey || !toKey || fromKey === toKey || !reorderAllowed()) return;
-  const before = S.displayedKeys.slice();
+  const scene = sceneOfKey(fromKey);
+  if (scene !== sceneOfKey(toKey)){
+    toast('Storyboards move within their scene. To move one to another scene, change its scene.', {error: true});
+    return;
+  }
+  // Only this scene's visible storyboards change places; shot numbers never change.
+  const before = S.displayedKeys.filter(k => sceneOfKey(k) === scene);
   const order = before.slice();
   const from = order.indexOf(fromKey), to = order.indexOf(toKey);
   if (from < 0 || to < 0) return;
   order.splice(to, 0, order.splice(from, 1)[0]);
-  const files = reorderPayload(order);
-  // Exact snapshot of every row's number: a full reorder renumbers all rows
-  // (archived ones too), so undo restores each one by CSV index.
-  const snapshot = S.shots.map((sh, i) => ({row_index: i, output_file: sh.output_file || '', shot_number: sh.shot_number || ''}));
-  // Filtered view → reorder only within the visible subset (rows keep the
-  // numbers the subset already owned); unfiltered → global renumbering.
-  const filtered = !!(($('search').value || '').trim() || $('statusFilter').value || $('sceneFilter').value);
-  const endpoint = filtered ? 'api/reorder' : 'api/reorder_all';
+  const previous = reorderPayload(before), files = reorderPayload(order);
   try {
-    await api(endpoint, {order: files});
+    await api('api/reorder_scene', {order: files});
     await refreshData();
-    toast('Shot order saved', {actionLabel: 'Undo', onAction: async () => {
-      try { await api('api/shot_numbers', {items: snapshot}); await refreshData(); toast('Shot order restored'); }
+    toast('Scene ' + (scene || '(none)') + ' order saved', {actionLabel: 'Undo', onAction: async () => {
+      try { await api('api/reorder_scene', {order: previous}); await refreshData(); toast('Order restored'); }
       catch (err){ toast(err.message, {error: true}); }
     }});
   } catch (err){ toast(err.message, {error: true}); }
@@ -3008,7 +3045,7 @@ function consistencyCardHtml(s, key, hero){
     : '<span class="pill c-drift" title="curated_description does not mention the hero description keywords">check</span>';
   return '<div class="c-card" data-key="' + escA(key) + '">' +
     '<div class="c-thumb">' + thumb +
-      '<div class="c-ov"><span class="pill c-shot">#' + esc(s.shot_number || '—') + '</span>' + drift + '</div>' +
+      '<div class="c-ov"><span class="pill c-shot">Shot ' + esc(s.shot_number || '—') + '</span>' + drift + '</div>' +
     '</div>' +
     '<div class="c-body">' +
       '<div class="c-scene">Scene ' + esc(s.scene_number || '—') + ' &middot; ' + statusPill(s.status) + '</div>' +
