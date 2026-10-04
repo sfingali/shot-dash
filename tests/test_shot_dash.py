@@ -3244,6 +3244,22 @@ def test_screenplay_upload_rejects_bad_payloads(data, message):
         shot_dash.Handler._screenplay_upload(data)
 
 
+def test_ensure_toolkit_path_appends_without_shadowing(tmp_path, monkeypatch):
+    """Extra library paths are appended, so app/venv packages still win, and
+    a path is never added twice."""
+    import sys
+    extra = tmp_path / "site-packages"
+    extra.mkdir()
+    monkeypatch.setenv("SHOTDASH_LIB_PATH", str(extra))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    marker = "/usr/lib/python3.13"  # a path that must stay ahead of ours
+    assert marker in sys.path
+    shot_dash.ensure_toolkit_path()
+    shot_dash.ensure_toolkit_path()
+    assert sys.path.count(str(extra)) == 1
+    assert sys.path.index(str(extra)) > sys.path.index(marker)
+
+
 def test_screenplay_import_route_accepts_a_fadein_upload(screenplay_project):
     fadein_builder = pytest.importorskip("fadein_builder")
     handler, project, _ = screenplay_project
