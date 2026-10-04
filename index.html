@@ -190,6 +190,15 @@ td.sl-sel .btn:hover{color:var(--red)}
 .pres-pick{display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;margin-bottom:var(--s2)}
 .pres-pick .count{color:var(--text-faint)}
 .pres-modal-list{max-height:300px;overflow:auto;margin-bottom:var(--s3)}
+.sp-current{font-size:12px;color:var(--text-dim);margin-bottom:var(--s3);line-height:1.5}
+.sp-current b{color:var(--text)}
+.sp-preview{font-size:12px;line-height:1.5;margin-top:var(--s3);display:flex;flex-direction:column;gap:var(--s2)}
+.sp-preview:empty{display:none}
+.sp-preview .sp-row{display:flex;gap:var(--s2);align-items:baseline}
+.sp-preview .sp-row b{min-width:9.5em;color:var(--text-dim);font-weight:600}
+.sp-preview .sp-ids{font-family:var(--mono);font-size:11px;color:var(--text-dim);word-break:break-word}
+.sp-preview .sp-warn{color:var(--red);border:1px solid var(--red);border-radius:var(--r1);padding:var(--s2)}
+.sp-preview .sp-note{color:var(--text-faint)}
 @media(max-width:700px){
   .pres-layout{flex-direction:column}
   .pres-list{width:auto;max-height:30vh;border-right:0;border-bottom:1px solid var(--border)}
@@ -569,6 +578,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       <button class="btn btn-accent" data-act="genAll" id="genAllBtn">⚡ Generate All</button>
       <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
       <button class="btn" data-act="syncShotlist" title="Create shotlist rows for storyboards that have none">&#8645; Sync to Shotlist</button>
+      <button class="btn" data-act="openScreenplay" title="Import or update the screenplay draft (.fdx from Fade In / Final Draft, or .fountain)">&#128220; Screenplay</button>
       <button class="btn" data-act="addSelectedPres" title="Add the selected storyboards to a presentation">+ Add to presentation</button>
       <select id="exportSel" class="select" title="Export data">
         <option value="">Export&hellip;</option>
@@ -1084,6 +1094,26 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 <div class="modal-foot">
   <button class="btn" data-act="close" data-modal="projectModal">Cancel</button>
   <button class="btn btn-accent" data-act="createProject">Create &amp; switch</button>
+</div>
+</div>
+</div>
+
+<div class="modal" id="screenplayModal">
+<div class="modal-inner">
+<h3>Screenplay</h3>
+<div class="sp-current" id="spCurrent"></div>
+<div class="field"><label for="spFile">Import a new draft</label>
+  <input type="file" id="spFile" accept=".fdx,.fountain">
+  <div class="hint">From Fade In: File &rsaquo; Export &rsaquo; Final Draft (.fdx), with scene numbers on. Fountain (.fountain) also works.</div>
+  <div class="err" id="spErr"></div>
+</div>
+<div class="sp-preview" id="spPreview"></div>
+<div class="field" id="spRefreshField" style="display:none;margin-top:var(--s3)"><label style="display:flex;align-items:center;gap:var(--s2);cursor:pointer;text-transform:none;letter-spacing:0;font-size:12px;color:var(--text)">
+  <input type="checkbox" id="spRefresh" style="width:auto" checked> Refresh scene text on existing storyboards and shotlist rows
+</label></div>
+<div class="modal-foot">
+  <button class="btn" data-act="close" data-modal="screenplayModal">Cancel</button>
+  <button class="btn btn-accent" data-act="importScreenplay" id="spImportBtn" disabled>Import draft</button>
 </div>
 </div>
 </div>
@@ -4846,6 +4876,99 @@ $('presItems').addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.closest('.pres-caption')){ e.preventDefault(); e.target.blur(); }
 });
 
+/* ============ Screenplay drafts ============ */
+// The chosen file stays here between preview and import so the import
+// sends exactly what was previewed.
+S.screenplayUpload = null;
+function idList(ids, max){
+  const shown = ids.slice(0, max || 30).join(', ');
+  return shown + (ids.length > (max || 30) ? ' and ' + (ids.length - (max || 30)) + ' more' : '');
+}
+async function openScreenplay(){
+  S.screenplayUpload = null;
+  $('spFile').value = '';
+  $('spPreview').innerHTML = '';
+  $('spErr').classList.remove('on');
+  $('spRefreshField').style.display = 'none';
+  $('spImportBtn').disabled = true;
+  $('spCurrent').textContent = 'Loading…';
+  openModal('screenplayModal');
+  try {
+    const d = await api('api/screenplay');
+    const c = d.current;
+    $('spCurrent').innerHTML = c
+      ? 'Current draft: <b>' + esc(c.source) + '</b> · ' + plural(c.scene_count, 'scene') +
+        ' · imported ' + esc(new Date(c.imported).toLocaleString()) +
+        (c.history.length > 1 ? ' · ' + plural(c.history.length, 'draft') + ' imported so far' : '')
+      : 'No screenplay imported yet — scene text and auto-fill come from the built-in draft.';
+  } catch (e){ $('spCurrent').textContent = e.message; }
+}
+function renderScreenplayPreview(p){
+  const rows = [];
+  const row = (label, value) => rows.push('<div class="sp-row"><b>' + esc(label) + '</b><span>' + value + '</span></div>');
+  if (p.auto_numbered)
+    rows.push('<div class="sp-warn">This file has no scene numbers, so its scenes are numbered 1–' + p.scene_count +
+      ' in order and won\'t line up with your board. In Fade In turn on scene numbering, export again, and re-select the file.</div>');
+  if (p.duplicate_numbers.length)
+    rows.push('<div class="sp-warn">Scene numbers used twice: ' + esc(idList(p.duplicate_numbers)) + '. Only the first of each is kept.</div>');
+  row('Scenes', p.scene_count + (p.merged_headings ? ' <span class="sp-note">(' + plural(p.merged_headings, 'unnumbered heading') + ' kept inside the scene before)</span>' : ''));
+  row('Changed', p.changed.length ? p.changed.length + ' <span class="sp-ids">' + esc(idList(p.changed)) + '</span>' : 'none');
+  row('New', p.added.length ? p.added.length + ' <span class="sp-ids">' + esc(idList(p.added)) + '</span>' : 'none');
+  row('Not in this draft', p.removed.length ? p.removed.length + ' <span class="sp-ids">' + esc(idList(p.removed)) + '</span>' : 'none');
+  row('Unchanged', String(p.unchanged));
+  const orphan = Object.entries(p.shots_in_removed_scenes || {});
+  rows.push('<div class="sp-note">Refreshing updates scene text on ' + plural(p.shots_refreshed, 'storyboard') +
+    ' and ' + plural(p.shotlist_rows_refreshed, 'shotlist row') +
+    '. Locations follow the draft unless you edited them. Images, prompts and versions are not touched.' +
+    (orphan.length ? ' ' + plural(orphan.reduce((n, [, c]) => n + c, 0), 'storyboard') + ' in scenes missing from this draft (' +
+      esc(idList(orphan.map(([sc]) => sc), 12)) + ') keep their current text.' : '') + '</div>');
+  $('spPreview').innerHTML = rows.join('');
+}
+$('spFile').addEventListener('change', async () => {
+  const file = $('spFile').files[0];
+  S.screenplayUpload = null;
+  $('spImportBtn').disabled = true;
+  $('spPreview').innerHTML = '';
+  $('spErr').classList.remove('on');
+  $('spRefreshField').style.display = 'none';
+  if (!file) return;
+  try {
+    const content = await file.text();
+    const upload = {filename: file.name, content};
+    $('spPreview').innerHTML = '<div class="sp-note">Reading ' + esc(file.name) + '…</div>';
+    const p = await api('api/screenplay/preview', upload);
+    S.screenplayUpload = upload;
+    renderScreenplayPreview(p);
+    $('spRefreshField').style.display = '';
+    $('spImportBtn').disabled = false;
+  } catch (e){
+    $('spPreview').innerHTML = '';
+    $('spErr').textContent = e.message;
+    $('spErr').classList.add('on');
+  }
+});
+async function importScreenplay(){
+  const upload = S.screenplayUpload;
+  if (!upload) return;
+  $('spImportBtn').disabled = true;
+  const endJob = startJob('Importing screenplay');
+  try {
+    const d = await api('api/screenplay/import', Object.assign({refresh: $('spRefresh').checked}, upload));
+    endJob();
+    closeModal('screenplayModal');
+    const sh = d.shots || {};
+    toast('Imported ' + plural(d.scene_count, 'scene') +
+      (sh.text || sh.location || d.shotlist_rows
+        ? ' · refreshed ' + plural(sh.text || 0, 'storyboard') + ', ' + plural(d.shotlist_rows || 0, 'shotlist row') : '') +
+      (sh.location_kept ? ' · kept ' + plural(sh.location_kept, 'edited location') : ''));
+    await Promise.all([refreshData(), fetchCanon()]);
+  } catch (e){
+    endJob();
+    $('spImportBtn').disabled = false;
+    toast(e.message, {error: true});
+  }
+}
+
 /* ============ Global action delegation (no inline onclick) ============ */
 const ACTIONS = {
   help: () => openModal('helpModal'),
@@ -5041,6 +5164,8 @@ const ACTIONS = {
       document.body.appendChild(a); a.click(); a.remove();
     } catch (e) { endJob(); toast(e.message, {error: true}); }
   },
+  openScreenplay,
+  importScreenplay,
   addSelectedPres: () => openPresentationPicker(presentationFilesFromSelection()),
   addToPres: () => {
     const found = S.selectedKey && shotByKey(S.selectedKey);

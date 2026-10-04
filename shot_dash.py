@@ -2856,11 +2856,26 @@ def autofill_shot(shot):
 
     The canon tables (SCENE_TEXT / SCENE_LOOKUP / CHAR_KEYWORDS /
     LOC_KEYWORDS) are WAIF-specific, so skip autofill entirely for any
-    other project — otherwise WAIF canon leaks into unrelated shots."""
-    if active_project().get("name") != "the-waif":
-        return shot
+    other project — otherwise WAIF canon leaks into unrelated shots.
+    An imported screenplay (any project) takes precedence over all of it."""
     sc = (shot.get("scene_number") or "").strip()
     instr = shot.get("verbatim_instructions") or ""
+    if load_screenplay():
+        scene = screenplay_scene_map().get(sc.upper())
+        if scene:
+            if not shot.get("fountain_text"):
+                shot["fountain_text"] = scene["text"]
+            if not shot.get("location"):
+                shot["location"] = scene["slugline"]
+            if not shot.get("characters"):
+                chars = screenplay_characters_in(instr, scene)
+                if not chars and active_project().get("name") == "the-waif":
+                    chars = detect_characters(instr)
+                if chars:
+                    shot["characters"] = chars
+        return shot
+    if active_project().get("name") != "the-waif":
+        return shot
     if sc in SCENE_TEXT and not shot.get("fountain_text"):
         shot["fountain_text"] = SCENE_TEXT[sc]
     if not shot.get("location"):
@@ -2969,6 +2984,402 @@ def _canon_texts(exts=(".fountain", ".txt", ".md")):
     return texts
 
 
+# -- Screenplay drafts ---------------------------------------------------------
+# A project's current screenplay lives in projects/<name>/screenplay/:
+#   screenplay.json   parsed scenes of the current draft + import history
+#   drafts/           every imported file, byte-for-byte (never deleted)
+# When present it is the canon for scene lists, scene text and autofill,
+# ahead of .fountain files in the canon dir and the built-in WAIF tables.
+SCREENPLAY_LOCK = threading.Lock()
+SCREENPLAY_MAX_BYTES = 10 * 1024 * 1024
+SCREENPLAY_FORMATS = (".fdx", ".fountain")
+_SCREENPLAY_CACHE = {}   # path -> (mtime, data)
+
+_SP_SLUG_RE = re.compile(r"^\s*(INT\.?\s*/\s*EXT|EXT\.?\s*/\s*INT|I\s*/\s*E|INT|EXT|EST)[\.\s]",
+                         re.I)
+_CUE_SUFFIX_RE = re.compile(r"\s*\((?:[^)]*)\)|\s*\^$")
+
+
+def screenplay_dir():
+    return os.path.join(project_dir(active_project().get("name", "the-waif")),
+                        "screenplay")
+
+
+def screenplay_path():
+    return os.path.join(screenplay_dir(), "screenplay.json")
+
+
+def load_screenplay():
+    """The current draft {source, format, imported, scenes, history}, or
+    None when no screenplay has been imported. Cached by mtime."""
+    path = screenplay_path()
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return None
+    cached = _SCREENPLAY_CACHE.get(path)
+    if cached and cached[0] == mtime:
+        return cached[1]
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        print("Warning: could not read %s: %s" % (path, e))
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("scenes"), list):
+        return None
+    _SCREENPLAY_CACHE[path] = (mtime, data)
+    return data
+
+
+def screenplay_scene_map():
+    sp = load_screenplay()
+    return {s["number"]: s for s in sp["scenes"]} if sp else {}
+
+
+def character_cue_name(cue):
+    """'JACK (V.O.)' / "JACK (CONT'D)" / 'JACK ^' -> 'JACK'."""
+    name = _CUE_SUFFIX_RE.sub("", cue or "").strip()
+    return re.sub(r"\s+", " ", name).upper()
+
+
+def _scene_record(number, number_source, slugline, blocks, characters,
+                  page_eighths=None, synopsis=""):
+    ie, loc, tod = parse_slugline(re.sub(r"\s+--\s+", " - ", slugline))
+    text = "\n\n".join(b for b in blocks if b.strip()).strip()
+    if page_eighths is None:
+        # ~55 lines a page; ~60 characters a line
+        page_eighths = max(1, round(len(text) / 60 / 55 * 8))
+    chars = []
+    for c in characters:
+        name = character_cue_name(c)
+        if name and name not in chars:
+            chars.append(name)
+    return {"number": str(number).strip().upper(), "number_source": number_source,
+            "slugline": slugline.strip(), "ie": ie, "location": loc, "time": tod,
+            "characters": chars, "text": text, "page_eighths": page_eighths,
+            "synopsis": synopsis}
+
+
+def parse_fdx_screenplay(text):
+    """Scenes from Final Draft XML (.fdx — Fade In exports it).
+
+    Adapted from sfingali/open-fdx-toolkit (MIT), with two fixes for real
+    files: scene numbers are read from the Scene Heading <Paragraph Number>
+    (where Final Draft and Fade In put them) as well as <SceneProperties>,
+    and character cues lose their (V.O.)/(CONT'D) extensions."""
+    import xml.etree.ElementTree as ET
+    if "<!DOCTYPE" in text[:4096].upper() or "<!ENTITY" in text.upper():
+        raise ApiError("This file declares a DOCTYPE/ENTITY, which isn't allowed", 400)
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as e:
+        raise ApiError("Not a valid Final Draft (.fdx) file: %s" % e, 400)
+    content = root.find("Content")
+    if root.tag != "FinalDraft" or content is None:
+        raise ApiError("Not a Final Draft (.fdx) file — no <FinalDraft><Content>", 400)
+
+    def para_text(p):
+        return "".join(t.text or "" for t in p.findall("Text")).strip()
+
+    scenes, current = [], None
+    auto = 0
+
+    def close():
+        if current:
+            scenes.append(_scene_record(
+                current["number"], current["source"], current["slug"],
+                current["blocks"], current["chars"], current["eighths"],
+                current["synopsis"]))
+
+    for para in content.findall("Paragraph"):
+        ptype = para.get("Type", "")
+        text_ = para_text(para)
+        if ptype == "Scene Heading":
+            if not text_:
+                continue
+            close()
+            auto += 1
+            props = para.find("SceneProperties")
+            number = (para.get("Number") or
+                      (props.get("Number") if props is not None else "") or "").strip()
+            eighths = None
+            synopsis = ""
+            if props is not None:
+                m = re.match(r"\s*(\d+)\s*/\s*8", props.get("Length") or "")
+                if m:
+                    eighths = int(m.group(1))
+                summary = props.find("Summary/Paragraph")
+                if summary is not None:
+                    synopsis = para_text(summary)
+            current = {"number": number or str(auto), "source": "script" if number else "auto",
+                       "slug": text_, "blocks": [], "chars": [], "eighths": eighths,
+                       "synopsis": synopsis}
+            continue
+        if current is None:
+            continue
+        dual = para.find("DualDialogue")
+        sub = dual.findall("Paragraph") if dual is not None else [para]
+        for p in sub:
+            ptype_, t = p.get("Type", ""), para_text(p)
+            if not t:
+                continue
+            if ptype_ == "Character":
+                current["chars"].append(t)
+                current["blocks"].append(t.upper())
+            elif ptype_ in ("Dialogue", "Parenthetical") and current["blocks"]:
+                if ptype_ == "Parenthetical" and not t.startswith("("):
+                    t = "(%s)" % t
+                current["blocks"][-1] += "\n" + t
+            else:
+                current["blocks"].append(t)
+    close()
+    return scenes
+
+
+def parse_fountain_screenplay(text):
+    """Scenes from Fountain text. Scene numbers come from '#12#' suffixes or
+    a '12. INT. ...' prefix; unnumbered headings are numbered in order."""
+    head_re = re.compile(r"^\s*(\d+[A-Za-z]?)\.\s+(.+?)\s*$")
+    suffix_re = re.compile(r"^(.*?)\s*#([\w.\-]+)#\s*$")
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    scenes, current, auto = [], None, 0
+
+    def close():
+        if current:
+            scenes.append(_scene_record(current["number"], current["source"],
+                                        current["slug"], current["blocks"],
+                                        current["chars"]))
+
+    block = []
+
+    def flush():
+        if current is not None and block:
+            current["blocks"].append("\n".join(block))
+        block.clear()
+
+    for i, raw in enumerate(lines):
+        line = raw.rstrip()
+        stripped = line.strip()
+        heading = None
+        m = head_re.match(stripped)
+        if m and _SP_SLUG_RE.match(m.group(2) + " "):
+            heading = (m.group(1), m.group(2))
+        elif _SP_SLUG_RE.match(stripped + " ") or (stripped.startswith(".") and
+                                                    not stripped.startswith("..")):
+            body = stripped[1:] if stripped.startswith(".") else stripped
+            m2 = suffix_re.match(body)
+            heading = (m2.group(2), m2.group(1)) if m2 else ("", body)
+        if heading:
+            flush()
+            close()
+            auto += 1
+            number, slug = heading
+            current = {"number": number or str(auto), "source": "script" if number else "auto",
+                       "slug": slug.strip(), "blocks": [], "chars": []}
+            continue
+        if current is None:
+            continue
+        if not stripped:
+            flush()
+            continue
+        prev_blank = i == 0 or not lines[i - 1].strip()
+        next_text = i + 1 < len(lines) and lines[i + 1].strip()
+        cue = stripped[1:] if stripped.startswith("@") else stripped
+        if (prev_blank and next_text and not block and
+                (stripped.startswith("@") or
+                 (cue.upper() == cue and re.search(r"[A-Z]", cue) and
+                  not cue.endswith(":") and len(character_cue_name(cue)) <= 40))):
+            current["chars"].append(cue)
+        block.append(stripped)
+    flush()
+    close()
+    return scenes
+
+
+def merge_unnumbered_headings(scenes):
+    """In a numbered script, an unnumbered heading is a secondary slugline
+    (an intercut, 'INT. DODGE', 'ON RAY') inside the numbered scene before
+    it — fold it into that scene instead of inventing a number that would
+    collide with a real one. Headings before the first numbered scene keep
+    their own ids ('P1', 'P2'). A script with no numbers keeps 1..N."""
+    if not any(s["number_source"] == "script" for s in scenes):
+        return scenes
+    out, pre = [], 0
+    for s in scenes:
+        if s["number_source"] == "script":
+            s["merged_headings"] = []
+            out.append(s)
+        elif out:
+            prev = out[-1]
+            prev["text"] = (prev["text"] + "\n\n" + s["slugline"] + "\n\n" + s["text"]).strip()
+            prev["characters"] += [c for c in s["characters"] if c not in prev["characters"]]
+            prev["page_eighths"] += s["page_eighths"]
+            prev["merged_headings"].append(s["slugline"])
+        else:
+            pre += 1
+            s["number"], s["merged_headings"] = "P%d" % pre, []
+            out.append(s)
+    return out
+
+
+def parse_screenplay_file(filename, content):
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext == ".fdx":
+        scenes = parse_fdx_screenplay(content)
+    elif ext == ".fountain":
+        scenes = parse_fountain_screenplay(content)
+    else:
+        raise ApiError("Upload a Final Draft (.fdx) or Fountain (.fountain) file — "
+                       "in Fade In use File > Export", 400)
+    if not scenes:
+        raise ApiError("No scenes found in %s" % filename, 400)
+    return merge_unnumbered_headings(scenes)
+
+
+def _norm_text(s):
+    return re.sub(r"\s+", " ", s or "").strip().lower()
+
+
+def current_scene_map():
+    """{number: {slugline, text}} for the draft the board knows today: the
+    imported screenplay, else the canon fountain / built-in WAIF tables."""
+    sp = screenplay_scene_map()
+    if sp:
+        return {n: {"slugline": s["slugline"], "text": s["text"]} for n, s in sp.items()}
+    out = {}
+    for s in canon_scenes():
+        out[s["id"]] = {"slugline": s["label"], "text": canon_scene_text(s["id"])}
+    return out
+
+
+def screenplay_preview(filename, content, shots, shotlist):
+    """What importing this draft would change — nothing is written."""
+    scenes = parse_screenplay_file(filename, content)
+    numbers = [s["number"] for s in scenes]
+    dupes = sorted({n for n in numbers if numbers.count(n) > 1})
+    new = {}
+    for s in scenes:
+        new.setdefault(s["number"], s)
+    old = current_scene_map()
+    added = [n for n in new if n not in old]
+    removed = [n for n in old if n not in new]
+    changed = [n for n in new if n in old and
+               (_norm_text(new[n]["text"]) != _norm_text(old[n]["text"]) or
+                _norm_text(new[n]["slugline"]) != _norm_text(old[n]["slugline"]))]
+    shot_scenes = {}
+    for r in shots:
+        sc = (r.get("scene_number") or "").strip().upper()
+        if sc:
+            shot_scenes[sc] = shot_scenes.get(sc, 0) + 1
+    return {
+        "file": filename,
+        "scene_count": len(scenes),
+        "auto_numbered": sum(1 for s in scenes if s["number_source"] == "auto"),
+        "merged_headings": sum(len(s.get("merged_headings") or []) for s in scenes),
+        "duplicate_numbers": dupes,
+        "added": added, "removed": removed, "changed": changed,
+        "unchanged": len(new) - len(added) - len(changed),
+        "shots_refreshed": sum(n for sc, n in shot_scenes.items() if sc in new),
+        "shots_in_removed_scenes": {sc: n for sc, n in shot_scenes.items()
+                                    if sc not in new},
+        "shotlist_rows_refreshed": sum(
+            1 for r in shotlist if (r.get("Scene") or "").strip().upper() in new),
+        "scenes": [{"number": s["number"], "slugline": s["slugline"],
+                    "characters": s["characters"], "page_eighths": s["page_eighths"]}
+                   for s in scenes],
+    }
+
+
+def save_screenplay_draft(filename, content, scenes):
+    """Store the uploaded file and make it the current draft.
+    REQUIRES: SCREENPLAY_LOCK held. Returns the scene map the board knew
+    before (the previous import, else the canon/built-in tables)."""
+    previous = current_scene_map()
+    drafts = os.path.join(screenplay_dir(), "drafts")
+    os.makedirs(drafts, exist_ok=True)
+    stem, ext = os.path.splitext(os.path.basename(filename))
+    draft_name, f = _open_unique(drafts, "%s-%s" % (
+        time.strftime("%Y%m%d-%H%M%S"), (_slug(stem)[:60] or "draft")), ext.lower())
+    with f:
+        f.write(content.encode("utf-8"))
+    sp = load_screenplay() or {}
+    history = list(sp.get("history") or [])
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    history.append({"draft": draft_name, "source": filename, "imported": now,
+                    "scene_count": len(scenes)})
+    seen, unique = set(), []
+    for s in scenes:
+        if s["number"] not in seen:
+            seen.add(s["number"])
+            unique.append(s)
+    data = {"source": filename, "draft": draft_name, "imported": now,
+            "format": ext.lower().lstrip("."), "scenes": unique, "history": history}
+    path = screenplay_path()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, ensure_ascii=False)
+    os.replace(tmp, path)
+    return previous
+
+
+def refresh_shots_from_screenplay(rows, new, previous):
+    """Point existing storyboards at the new draft. fountain_text always
+    follows the draft; location follows it only when it is blank or still
+    the previous draft's slugline (a hand-edited location is kept).
+    Images, prompts and versions are untouched. Returns counts."""
+    counts = {"text": 0, "location": 0, "location_kept": 0}
+    for r in rows:
+        sc = (r.get("scene_number") or "").strip().upper()
+        scene = new.get(sc)
+        if not scene:
+            continue
+        if (r.get("fountain_text") or "") != scene["text"]:
+            r["fountain_text"] = scene["text"]
+            counts["text"] += 1
+        loc = (r.get("location") or "").strip()
+        old_slug = (previous.get(sc) or {}).get("slugline") or \
+            (SCENE_LOOKUP.get(sc) or {}).get("location") or ""
+        if not loc or _norm_text(loc) == _norm_text(old_slug):
+            if loc != scene["slugline"]:
+                r["location"] = scene["slugline"]
+                counts["location"] += 1
+        elif _norm_text(loc) != _norm_text(scene["slugline"]):
+            counts["location_kept"] += 1
+    return counts
+
+
+def refresh_shotlist_from_screenplay(rows, new):
+    n = 0
+    for r in rows:
+        scene = new.get((r.get("Scene") or "").strip().upper())
+        if not scene:
+            continue
+        r["Fountain Excerpt"] = scene["text"][:250]
+        pages = scene["page_eighths"] / 8.0
+        r["Page(s)"] = "%g" % round(pages, 3)
+        r["Length(8ths)"] = "%g" % scene["page_eighths"]
+        n += 1
+    return n
+
+
+def screenplay_characters_in(text, scene):
+    """Characters of a scene that a shot's instructions name, as 'Marie'."""
+    low = (text or "").lower()
+    found = []
+    for name in scene.get("characters") or []:
+        if re.search(r"(?<!\w)%s(?!\w)" % re.escape(name.lower()), low):
+            nice = string_capwords(name)
+            if nice not in found:
+                found.append(nice)
+    return ", ".join(found)
+
+
+def string_capwords(s):
+    import string
+    return string.capwords(s.lower())
+
+
 def canon_scenes():
     """Canonical scene list parsed from .fountain files in the canon dir.
     Scene headers are lines that start with a scene number followed by a
@@ -2976,6 +3387,9 @@ def canon_scenes():
     secondary pattern for standard fountain '#12#' slugline suffixes.
     Returns an ordered [{id, label}] list; falls back to the built-in
     SCENE_LOOKUP when the canon dir has no fountain scene headers."""
+    sp = load_screenplay()
+    if sp:
+        return [{"id": s["number"], "label": s["slugline"]} for s in sp["scenes"]]
     scenes, seen = [], set()
     head_re = re.compile(r"^\s*(\d+[A-Za-z]?)\.\s+(.+?)\s*$")
     slug_num_re = re.compile(r"^\s*((?:INT|EXT|EST|I/E)[\./\s].*?)\s*"
@@ -3024,6 +3438,10 @@ def canon_scene_text(scene_number):
     sc = str(scene_number or "").strip().upper()
     if not sc:
         return ""
+    sp = load_screenplay()
+    if sp:
+        scene = screenplay_scene_map().get(sc)
+        return scene["text"] if scene else ""
     head_re = re.compile(r"^\s*(\d+[A-Za-z]?)\.\s+\S")
     slug_num_re = re.compile(r"^\s*(?:INT|EXT|EST|I/E)[\./\s].*?"
                              r"#(\d+[A-Za-z]?)#\s*$", re.I)
@@ -3057,6 +3475,9 @@ def canon_scene_text(scene_number):
 def canon_sluglines():
     """All INT./EXT. sluglines found in canon docs, falling back to the
     built-in scene lookup (and scene_text.json) for THE WAIF."""
+    sp = load_screenplay()
+    if sp:
+        return [s["slugline"] for s in sp["scenes"]]
     lines = []
     slug_re = re.compile(r"^\s*(?:INT|EXT|I/E)[\./].*$|^\s*(?:INT|EXT)\s.*$",
                          re.M | re.I)
@@ -3102,7 +3523,13 @@ def canon_character_names():
     cue_re = re.compile(r"^\s*@?([A-Z][A-Z\.\-' ]{1,28})(?:\s*\(.*\))?\s*$",
                         re.M)
     counts = {}
-    for t in _canon_texts():
+    sp = load_screenplay()
+    if sp:
+        # a character in two or more scenes of the current draft
+        for scene in sp["scenes"]:
+            for name in scene.get("characters") or []:
+                counts[name] = counts.get(name, 0) + 2
+    for t in ([] if sp else _canon_texts()):
         for m in cue_re.finditer(t):
             cue = m.group(1).strip().rstrip(".")
             if cue.upper() in ("INT", "EXT", "FADE IN", "FADE OUT", "CUT TO",
@@ -4575,6 +5002,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path.startswith("/api/generic/"):
             limit, label = GENERIC_MAX_UPLOAD_BYTES, "25 MB"
+        elif path.startswith("/api/screenplay/"):
+            limit, label = SCREENPLAY_MAX_BYTES, "10 MB"
         else:
             limit, label = MAX_BODY_BYTES, "1 MB"
         if length > limit:
@@ -4675,6 +5104,13 @@ class Handler(BaseHTTPRequestHandler):
                 "qualities": list(QUALITY_LEVELS),
                 "costs": dict(QUALITY_COST),
             })
+
+        elif path == "/api/screenplay":
+            sp = load_screenplay()
+            self._json({"current": None if not sp else {
+                "source": sp.get("source"), "draft": sp.get("draft"),
+                "imported": sp.get("imported"), "format": sp.get("format"),
+                "scene_count": len(sp["scenes"]), "history": sp.get("history") or []}})
 
         elif path == "/api/canon":
             scenes = canon_scenes()
@@ -6203,6 +6639,69 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "mode": mode, "created": created,
                     "updated": updated, "total": len(rows)})
 
+    # === SCREENPLAY ENDPOINTS ===
+    @staticmethod
+    def _screenplay_upload(data):
+        filename = os.path.basename(str(data.get("filename") or "").strip())
+        content = data.get("content")
+        if not filename:
+            raise ApiError("Missing filename")
+        if not isinstance(content, str) or not content.strip():
+            raise ApiError("The file is empty")
+        return filename, content
+
+    def api_screenplay_preview(self, data):
+        """Parse an uploaded draft and report what importing it would change."""
+        filename, content = self._screenplay_upload(data)
+        with CSV_LOCK:
+            shots, _ = read_csv()
+        with SHOTLIST_LOCK:
+            shotlist = read_shotlist()
+        result = screenplay_preview(filename, content, shots, shotlist)
+        self._json(result)
+        return result
+
+    def api_screenplay_import(self, data):
+        """Make an uploaded draft the project's screenplay. With refresh
+        (default on), existing storyboards and shotlist rows take the new
+        scene text; images, prompts and versions are never touched.
+        Locks are taken one after another, never nested."""
+        filename, content = self._screenplay_upload(data)
+        scenes = parse_screenplay_file(filename, content)
+        with SCREENPLAY_LOCK:
+            previous = save_screenplay_draft(filename, content, scenes)
+            new = screenplay_scene_map()
+        counts = {"text": 0, "location": 0, "location_kept": 0}
+        shotlist_rows = 0
+        if data.get("refresh", True) is not False:
+            with CSV_LOCK:
+                rows, fieldnames = read_csv()
+                counts = refresh_shots_from_screenplay(rows, new, previous)
+                if counts["text"] or counts["location"]:
+                    write_csv(rows, fieldnames)
+            with SHOTLIST_LOCK:
+                sl_rows = read_shotlist()
+                shotlist_rows = refresh_shotlist_from_screenplay(sl_rows, new)
+                if shotlist_rows:
+                    write_shotlist(sl_rows)
+        # New locations/characters join the reference categories (additive).
+        try:
+            cats = known_categories()
+            if cats:
+                locs, vehicles = canon_location_names()
+                extra = (["locations/" + l for l in locs[:60]] +
+                         ["vehicles/" + v for v in vehicles[:20]] +
+                         ["characters/" + c for c in canon_character_names()[:40]])
+                if any(c not in cats for c in extra):
+                    save_categories(cats + extra)
+        except OSError as e:
+            print("Warning: could not update reference categories: %s" % e)
+        sp = load_screenplay()
+        result = {"ok": True, "draft": sp.get("draft"), "scene_count": len(sp["scenes"]),
+                  "shots": counts, "shotlist_rows": shotlist_rows}
+        self._json(result)
+        return result
+
     # === PRESENTATION ENDPOINTS ===
     def _presentation_response(self, data, action):
         result = mutate_presentation(data, action)
@@ -6365,6 +6864,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 Handler.POST_ROUTES = {
+    "/api/screenplay/preview": Handler.api_screenplay_preview,
+    "/api/screenplay/import": Handler.api_screenplay_import,
     "/api/presentations": Handler.api_presentations,
     "/api/presentations/rename": Handler.api_presentations_rename,
     "/api/presentations/delete": Handler.api_presentations_delete,
