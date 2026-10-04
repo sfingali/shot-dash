@@ -531,9 +531,15 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 
 /* ============ Responsive ============ */
 @media(max-width:960px){
-  .viewer{flex-direction:column;max-height:60vh;overflow-y:auto}
+  /* One scroll container on phones. The shell is a fixed-height flex column,
+     so a wrapped toolbar (233px) plus the preview pane (231px) left the table
+     a ~40px slit that could not be scrolled. Let the pane scroll instead. */
+  .content{overflow-y:auto;-webkit-overflow-scrolling:touch}
+  .grid-wrap,.cards,.board-wrap,.consistency-wrap,.gen-wrap,.pres-items{
+    overflow:visible;min-height:0;flex:0 0 auto}
+  .viewer{flex-direction:column;max-height:34vh;overflow-y:auto}
   .viewer-left{width:100%;min-width:0}
-  .viewer-frame img{max-height:28vh}
+  .viewer-frame img{max-height:24vh}
   .grid-wrap td{max-width:160px}
   .banner{flex-wrap:wrap;gap:var(--s2)}
   .tabs{max-width:100%;min-width:0;overflow-x:auto}
