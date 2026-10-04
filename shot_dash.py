@@ -2449,6 +2449,10 @@ def _num(v, default=None):
         return default
 
 
+SHOT_STATUSES = ("pending", "generated", "edited", "archived")
+RETIRED_STATUSES = ("curated", "selected", "approved")
+
+
 def next_shot_number(rows):
     numbers = [n for n in (_num(r.get("shot_number")) for r in rows) if n is not None]
     return int(max(numbers, default=0)) + 1
@@ -2551,7 +2555,14 @@ def normalize_board(rows):
     """Bring a board up to the invariants above. Idempotent; returns what it
     changed. Per scene, scene_order follows the old shot numbers; shot
     numbers, if not already unique, are renumbered once in board order."""
-    report = {"duplicates": fix_duplicate_files(rows), "renumbered": 0, "ordered": 0}
+    report = {"duplicates": fix_duplicate_files(rows), "renumbered": 0, "ordered": 0,
+              "statuses": 0}
+    # curated / selected / approved were retired: a storyboard is pending
+    # until it has an image, then generated (or edited), or archived.
+    for r in rows:
+        if (r.get("status") or "").strip().lower() in RETIRED_STATUSES:
+            r["status"] = "generated" if frame_exists(r.get("output_file")) else "pending"
+            report["statuses"] += 1
     by_scene = {}
     for i, r in enumerate(rows):
         by_scene.setdefault((r.get("scene_number") or "").strip().upper(), []).append((i, r))
@@ -5820,6 +5831,8 @@ class Handler(BaseHTTPRequestHandler):
                 for j, other in enumerate(rows):
                     if j != idx and (other.get("output_file") or "").strip() == new_value.strip():
                         raise ApiError("Duplicate output_file: " + new_value, 409)
+            if field == "status" and new_value not in SHOT_STATUSES:
+                raise ApiError("Status must be one of: " + ", ".join(SHOT_STATUSES))
             if field == "shot_number":
                 # shot_number is a permanent unique ID
                 if _num(new_value) is None:
@@ -7060,8 +7073,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(setups) > SETUP_MAX:
             raise ApiError("At most %d setups at a time" % SETUP_MAX, 400)
         status = data.get("status") or "pending"
-        if status not in ("pending", "curated"):
-            raise ApiError("status must be pending or curated", 400)
+        if status != "pending":
+            raise ApiError("New setups are always pending", 400)
         prefix = active_project().get("file_prefix") or "shot"
         created = []
         with CSV_LOCK:

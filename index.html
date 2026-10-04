@@ -603,12 +603,9 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       <input id="search" class="input" placeholder="Filter storyboards&hellip;  ( / )" style="width:190px">
       <select id="statusFilter" class="select">
         <option value="">All statuses</option>
-        <option value="pending">pending</option>
-        <option value="curated">curated</option>
+        <option value="pending">pending — no image yet</option>
         <option value="generated">generated</option>
-        <option value="approved">approved</option>
         <option value="edited">edited</option>
-        <option value="selected">selected</option>
       </select>
       <select id="sceneFilter" class="select"><option value="">All scenes</option></select>
       <div class="view-toggle" id="viewToggle" role="group" aria-label="Storyboard view mode">
@@ -669,15 +666,6 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
           <button class="btn" data-act="addToPres" title="Add this storyboard to a presentation">+ Presentation</button>
           <button class="btn" data-act="openSetupsFromViewer" title="Have AI propose more camera setups for this storyboard's scene">&#10022; Setups</button>
           <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
-          <select id="statusSelect" class="select" title="Set status (a to approve)">
-            <option value="">Set status&hellip;</option>
-            <option value="pending">pending</option>
-            <option value="curated">curated</option>
-            <option value="generated">generated</option>
-            <option value="approved">approved</option>
-            <option value="edited">edited</option>
-            <option value="selected">selected</option>
-          </select>
           <button class="btn btn-danger" data-act="archiveShot">Archive</button>
         </div>
         <div id="viewerInfo"></div>
@@ -919,9 +907,6 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 </div>
 <div class="field"><label for="newGens">Variants to create</label>
   <input id="newGens" value="1" type="number" min="1" max="9">
-</div>
-<div class="field"><label for="newStatus">Status</label>
-  <select id="newStatus"><option value="pending">pending</option><option value="curated">curated</option></select>
 </div>
 <div class="modal-foot">
   <button class="btn" data-act="close" data-modal="createModal">Cancel</button>
@@ -1255,7 +1240,6 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 <h3>Keyboard shortcuts</h3>
 <div class="kbd-list">
   <span><kbd>&uarr;</kbd> <kbd>&darr;</kbd></span><span>Move between storyboards</span>
-  <kbd>a</kbd><span>Approve selected storyboard</span>
   <kbd>g</kbd><span>Generate / regenerate selected storyboard</span>
   <kbd>e</kbd><span>Edit selected storyboard's image</span>
   <kbd>d</kbd><span>Duplicate selected storyboard</span>
@@ -2231,7 +2215,7 @@ function renderStats(){
     '<span><b>' + active + '</b> storyboards</span>' +
     '<span><b>' + refTotal + '</b> refs</span>' +
     '<span><b style="color:var(--green)">' + (c.generated || 0) + '</b> generated</span>' +
-    '<span><b style="color:var(--accent)">' + (c.approved || 0) + '</b> approved</span>';
+    '<span><b style="color:var(--accent)">' + (c.pending || 0) + '</b> to render</span>';
 }
 function updateBadges(){
   const active = S.shots.filter(s => s.status !== 'archived').length;
@@ -2285,7 +2269,7 @@ async function saveSetting(field, value){
 <script>
 /* ============ Shot grid ============ */
 function statusPill(st){
-  const known = ['pending','curated','generated','approved','edited','selected','archived'];
+  const known = ['pending','generated','edited','archived'];
   const cls = known.includes(st) ? 'st-' + st : 'st-pending';
   return '<span class="pill ' + cls + '">' + esc(st || 'pending') + '</span>';
 }
@@ -2502,8 +2486,7 @@ function tileHtml(x){
   const costBits = [s.estimated_cost, s.generation_method].filter(Boolean).map(v => esc(v)).join(' &middot; ');
   const cost = costBits ? '<div class="tile-cost">' + costBits + '</div>' : '';
   const hasImage = !!s._frame_url;
-  const acts = '<button data-tileact="approve" title="Approve">✓</button>' +
-    '<button data-tileact="edit" title="Edit image"' + (hasImage ? '' : ' disabled') + '>✎</button>' +
+  const acts = '<button data-tileact="edit" title="Edit image"' + (hasImage ? '' : ' disabled') + '>✎</button>' +
     '<button data-tileact="duplicate" title="Duplicate">⧉</button>' +
     '<button class="del" data-tileact="archive" title="Archive">⬇</button>';
   return '<div class="tile' + (S.selectedKey === key ? ' selected' : '') + '" data-key="' + escA(key) + '">' +
@@ -2603,8 +2586,7 @@ $('board').addEventListener('click', e => {
     e.stopPropagation();
     selectShot(key, true);
     const act = actBtn.getAttribute('data-tileact');
-    if (act === 'approve') setStatus('approved');
-    else if (act === 'edit') showEditPrompt();
+    if (act === 'edit') showEditPrompt();
     else if (act === 'duplicate') duplicateShot();
     else if (act === 'archive') archiveShot();
     return;
@@ -2676,26 +2658,9 @@ function renderBatchBar(){
   if (!n){ bar.style.display = 'none'; bar.innerHTML = ''; return; }
   bar.style.display = 'flex';
   bar.innerHTML = '<span class="sel-count">' + n + ' selected</span>' +
-    '<button class="btn btn-sm" data-batch="approve">Approve all</button>' +
     '<button class="btn btn-sm" data-batch="archive">Archive all</button>' +
     '<button class="btn btn-sm" data-batch="duplicate">Duplicate all</button>' +
-    '<select class="select" data-batch="setstatus" style="width:auto"><option value="">Set status…</option>' +
-      '<option value="approved">approved</option><option value="curated">curated</option>' +
-      '<option value="generated">generated</option><option value="edited">edited</option>' +
-      '<option value="selected">selected</option><option value="pending">pending</option></select>' +
     '<button class="btn btn-sm btn-ghost" data-batch="clear">Clear selection</button>';
-}
-async function batchApproveAll(){
-  const keys = [...S.selectedKeys];
-  if (!keys.length) return;
-  await batchOperation(keys, k => {
-    const found = shotByKey(k);
-    if (!found) return Promise.resolve();
-    const p = payloadFor(k);
-    if (!p) return Promise.resolve();
-    return api('api/update', Object.assign({field: 'status', value: 'approved'}, p));
-  });
-  refreshShots().then(() => clearMultiSelection());
 }
 async function batchArchiveAll(){
   const keys = [...S.selectedKeys];
@@ -2742,8 +2707,7 @@ $('batchBar').addEventListener('click', e => {
   const el = e.target.closest('[data-batch]');
   if (!el) return;
   const act = el.getAttribute('data-batch');
-  if (act === 'approve') batchApproveAll();
-  else if (act === 'archive') batchArchiveAll();
+  if (act === 'archive') batchArchiveAll();
   else if (act === 'duplicate') batchDuplicateAll();
   else if (act === 'clear') clearMultiSelection();
 });
@@ -3169,7 +3133,7 @@ function selectShot(key, keepScroll){
   } else {
     img.style.display = 'none'; img.src = '';
     $('viewerEmpty').style.display = 'block';
-    $('viewerEmpty').innerHTML = (s.status === 'pending' || s.status === 'curated')
+    $('viewerEmpty').innerHTML = (s.status === 'pending')
       ? 'No image yet — press <b>Generate</b> (or <kbd>g</kbd>) to render this storyboard.'
       : 'Image file not found on disk: <span class="mono">' + esc(s.output_file || '?') + '</span>';
   }
@@ -3195,7 +3159,6 @@ function selectShot(key, keepScroll){
   $('genBtn').style.display = (!hasImage) ? 'inline-block' : 'none';
   $('regenBtn').style.display = hasImage ? 'inline-block' : 'none';
   $('editBtn').style.display = hasImage ? 'inline-block' : 'none';
-  $('statusSelect').value = '';
   $('viewerActions').style.display = 'flex';
   syncBusyUI();
   if (!keepScroll){
@@ -3595,7 +3558,7 @@ async function createShot(){
   if (!fname || fname.indexOf('_NN_') >= 0) fname = filePrefix() + '_custom_' + Date.now() + '_v1.png';
   const lens = $('newLens').value.trim() || '28mm';
   const gens = Math.min(9, Math.max(1, parseInt($('newGens').value, 10) || 1));
-  const status = $('newStatus').value;
+  const status = 'pending';
   const heroTags = $('newHeroes').value.trim();
   closeModal('createModal');
   try {
@@ -5530,7 +5493,7 @@ $('viewToggle').addEventListener('click', e => {
 });
 $('refSearch').addEventListener('input', renderRefs);
 $('newScene').addEventListener('input', autoGenFilename);
-$('statusSelect').addEventListener('change', e => setStatus(e.target.value));
+
 $('projectSel').addEventListener('change', e => switchProject(e.target.value));
 $('qualitySel').addEventListener('change', e => saveSetting('quality', e.target.value));
 $('modelSel').addEventListener('change', e => saveSetting('model', e.target.value));
@@ -5609,7 +5572,6 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (!S.selectedKey) return;
-  if (e.key === 'a') setStatus('approved');
   if (e.key === 'g') generateShot();
   if (e.key === 'd') duplicateShot();
   if (e.key === 'e'){

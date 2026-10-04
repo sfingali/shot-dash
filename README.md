@@ -27,9 +27,9 @@ Suggested badges (add once hosted / published):
 - **Image generation** — create storyboard frames with OpenAI GPT Image 2, with low / medium / high quality tiers and a per-shot cost estimate before you commit.
 - **Image-to-image editing** — refine any frame with a natural-language prompt, iterating as many times as you need.
 - **Non-destructive versioning** — every render is saved as `_v1`, `_v2`, … and surfaced in a clickable version strip. Nothing is ever overwritten.
-- **Batch operations** — multi-select in either view to approve, archive, or set status in bulk, plus **Generate All** for every pending shot.
+- **Batch operations** — multi-select in either view to archive or duplicate in bulk; **Generate** renders the scenes you choose, with the total cost shown first.
 - **Consistent characters and locations** — canonical "hero" descriptions are injected into generation prompts so recurring subjects stay visually coherent.
-- **Keyboard-first workflow** — `a` approve, `g` generate, `e` edit, `d` duplicate, `/` search, `↑`/`↓` navigate, `?` help.
+- **Keyboard-first workflow** — `g` generate, `e` edit, `d` duplicate, `/` search, `↑`/`↓` navigate, `?` help.
 
 ### 📜 Screenplay drafts and setups
 
@@ -66,7 +66,7 @@ Suggested badges (add once hosted / published):
 | Grid View | Board View |
 |-----------|------------|
 | ![Grid](docs/screenshots/01-grid-view.png) | ![Board](docs/screenshots/02-board-view.png) |
-| Sortable data table with multi-select, viewer panel, and version-history strip | Visual contact sheet with previews, hero badges, and inline approve / edit actions |
+| Sortable data table with multi-select, viewer panel, and version-history strip | Visual contact sheet with previews, hero badges, and inline edit actions |
 
 | References | Light Theme |
 |-----------|------------|
