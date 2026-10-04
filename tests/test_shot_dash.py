@@ -3288,29 +3288,114 @@ def test_screenplay_import_route_accepts_a_fadein_upload(screenplay_project):
 
 
 
-def test_reorder_all_then_shot_numbers_restores_exactly(screenplay_project):
-    handler, project, _ = screenplay_project
-    rows, _ = shot_dash.read_csv()
-    snapshot = [{"row_index": i, "output_file": r["output_file"], "shot_number": r["shot_number"]}
-                for i, r in enumerate(rows)]
-    assert [r["shot_number"] for r in rows] == ["1", "2", "1"]
-    shot_dash.Handler.POST_ROUTES["/api/reorder_all"](handler, {"order": ["c.png", "a.png", "b.png"]})
-    rows, _ = shot_dash.read_csv()
-    assert [r["shot_number"] for r in rows] == ["2", "3", "1"]   # global renumbering
-    shot_dash.Handler.POST_ROUTES["/api/shot_numbers"](handler, {"items": snapshot})
-    rows, _ = shot_dash.read_csv()
-    assert [r["shot_number"] for r in rows] == ["1", "2", "1"]   # per-scene numbers back
+def _board(rows_spec):
+    rows = []
+    for spec in rows_spec:
+        row = {c: "" for c in shot_dash.CSV_COLUMNS}
+        row.update(spec)
+        rows.append(row)
+    return rows
 
 
-@pytest.mark.parametrize("items,status", [
-    ([{"row_index": 0, "output_file": "b.png", "shot_number": "9"}], 409),
-    ([{"row_index": 7, "output_file": "a.png", "shot_number": "9"}], 400),
-    ([], 400),
-])
-def test_shot_numbers_refuses_stale_or_bad_items(screenplay_project, items, status):
+def test_normalize_board_fixes_duplicates_numbers_and_order(presentations_project, tmp_path):
+    from PIL import Image
+    frames = tmp_path / "first" / "frames"
+    Image.new("RGB", (8, 8), "red").save(frames / "dup.png")
+    rows = _board([
+        {"scene_number": "11", "shot_number": "2", "output_file": "b.png"},
+        {"scene_number": "2", "shot_number": "1", "output_file": "dup.png"},
+        {"scene_number": "11", "shot_number": "1", "output_file": "dup.png"},
+        {"scene_number": "", "shot_number": "1", "output_file": "x.png"},
+    ])
+    report = shot_dash.normalize_board(rows)
+    assert report["duplicates"] == [("dup.png", "dup_dup2.png")]
+    assert (frames / "dup.png").exists() and (frames / "dup_dup2.png").exists()
+    assert [r["output_file"] for r in rows] == ["b.png", "dup.png", "dup_dup2.png", "x.png"]
+    # scene_order follows the old per-scene numbers; shot numbers become
+    # unique, assigned once in board order (scene 2, scene 11, no scene)
+    assert [r["scene_order"] for r in rows] == ["2", "1", "1", "1"]
+    assert [r["shot_number"] for r in rows] == ["3", "1", "2", "4"]
+    again = shot_dash.normalize_board(rows)
+    assert again == {"duplicates": [], "renumbered": 0, "ordered": 0}
+
+
+def test_unique_numbers_are_never_renumbered(presentations_project):
+    rows = _board([{"scene_number": "5", "shot_number": "40", "output_file": "a.png"},
+                   {"scene_number": "1", "shot_number": "7", "output_file": "b.png"}])
+    shot_dash.normalize_board(rows)
+    assert [r["shot_number"] for r in rows] == ["40", "7"]
+    assert shot_dash.next_shot_number(rows) == 41
+
+
+def test_ensure_board_invariants_keeps_the_original_csv(screenplay_project):
+    handler, project, _ = screenplay_project   # rows: 11/1, 11/2, 99/1
+    original = (project / "shots.csv").read_bytes()
+    report = shot_dash.ensure_board_invariants()
+    assert report["renumbered"] > 0
+    kept = list(project.glob("shots.before-board-fix-*.csv"))
+    assert len(kept) == 1 and kept[0].read_bytes() == original
+    rows, _ = shot_dash.read_csv()
+    assert sorted(int(r["shot_number"]) for r in rows) == [1, 2, 3]
+    assert shot_dash.ensure_board_invariants()["renumbered"] == 0
+    assert len(list(project.glob("shots.before-board-fix-*.csv"))) == 1
+
+
+def test_reorder_scene_only_moves_positions_within_a_scene(screenplay_project):
     handler, project, _ = screenplay_project
-    before = (project / "shots.csv").read_bytes()
+    shot_dash.ensure_board_invariants()
+    route = shot_dash.Handler.POST_ROUTES["/api/reorder_scene"]
+    before = {r["output_file"]: r["shot_number"] for r in shot_dash.read_csv()[0]}
+    route(handler, {"order": ["b.png", "a.png"]})
+    rows, _ = shot_dash.read_csv()
+    by = {r["output_file"]: r for r in rows}
+    assert (by["b.png"]["scene_order"], by["a.png"]["scene_order"]) == ("1", "2")
+    assert {r["output_file"]: r["shot_number"] for r in rows} == before   # IDs untouched
+    route(handler, {"order": ["a.png", "b.png"]})                          # undo
+    by = {r["output_file"]: r for r in shot_dash.read_csv()[0]}
+    assert (by["a.png"]["scene_order"], by["b.png"]["scene_order"]) == ("1", "2")
+    with pytest.raises(shot_dash.ApiError, match="within one scene"):
+        route(handler, {"order": ["a.png", "c.png"]})
+
+
+def test_new_and_duplicated_rows_get_new_ids_and_sit_after_their_neighbour(screenplay_project):
+    handler, project, _ = screenplay_project
+    shot_dash.ensure_board_invariants()
+    shot_dash.Handler.api_create(handler, {"scene_number": "11", "verbatim_instructions": "x",
+                                           "output_file": "n.png", "after_file": "a.png"})
+    shot_dash.Handler.api_duplicate(handler, {"output_file": "b.png"})
+    rows, _ = shot_dash.read_csv()
+    by = {r["output_file"]: r for r in rows}
+    assert by["n.png"]["shot_number"] == "4" and by["b_copy.png"]["shot_number"] == "5"
+    order = sorted(shot_dash.scene_rows(rows, "11"), key=lambda r: int(r["scene_order"]))
+    assert [r["output_file"] for r in order] == ["a.png", "n.png", "b.png", "b_copy.png"]
+
+
+def test_update_guards_shot_ids_and_moves_scene_changes_to_the_end(screenplay_project):
+    handler, project, _ = screenplay_project
+    shot_dash.ensure_board_invariants()
     with pytest.raises(shot_dash.ApiError) as exc:
-        shot_dash.Handler.POST_ROUTES["/api/shot_numbers"](handler, {"items": items})
-    assert exc.value.status == status
-    assert (project / "shots.csv").read_bytes() == before
+        shot_dash.Handler.api_update(handler, {"output_file": "a.png", "field": "shot_number", "value": "2"})
+    assert exc.value.status == 409
+    shot_dash.Handler.api_update(handler, {"output_file": "c.png", "field": "scene_number", "value": "11"})
+    by = {r["output_file"]: r for r in shot_dash.read_csv()[0]}
+    assert by["c.png"]["scene_order"] == "3"
+
+
+def test_swap_version_refuses_another_rows_file(screenplay_project, tmp_path):
+    from PIL import Image
+    handler, project, _ = screenplay_project
+    Image.new("RGB", (8, 8)).save(project / "frames" / "b.png")
+    rows, fieldnames = shot_dash.read_csv()
+    rows[0]["version_history"] = json.dumps(["b.png"])
+    shot_dash.write_csv(rows, fieldnames)
+    with pytest.raises(shot_dash.ApiError) as exc:
+        shot_dash.Handler.api_swap_version(handler, {"output_file": "a.png", "swap_file": "b.png"})
+    assert exc.value.status == 409
+
+
+def test_write_csv_never_persists_duplicate_files(screenplay_project):
+    rows, fieldnames = shot_dash.read_csv()
+    rows[1]["output_file"] = rows[0]["output_file"]
+    shot_dash.write_csv(rows, fieldnames)
+    names = [r["output_file"] for r in shot_dash.read_csv()[0]]
+    assert len(names) == len(set(names))
