@@ -175,9 +175,15 @@ td.sl-sel .btn:hover{color:var(--red)}
 .pres-items{flex:1;overflow:auto;padding:var(--s4)}
 .pres-sheet{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:var(--s4)}
 .pres-item{min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--r2);padding:var(--s2);display:flex;flex-direction:column;gap:var(--s2)}
-.pres-item img{width:100%;aspect-ratio:16/9;object-fit:cover;background:#000;border-radius:var(--r1);border:1px solid var(--border)}
+.pres-thumb{position:relative;aspect-ratio:16/9;background:#000;border-radius:var(--r1);border:1px solid var(--border);overflow:hidden}
+.pres-thumb img{width:100%;height:100%;object-fit:contain;display:block}
+.pres-item.missing .pres-thumb img{display:none}
+.pres-item.missing .pres-thumb::after{content:'Image missing';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--text-faint);font-size:12px;background:var(--surface-2)}
+.pres-meta{display:flex;align-items:center;gap:var(--s2);min-width:0;font-size:12px;font-weight:600}
+.pres-meta .pres-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pres-kind{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--text-faint);border:1px solid var(--border);border-radius:var(--r1);padding:0 5px}
 .pres-item .pres-file{font:11px var(--mono);color:var(--text-dim);word-break:break-all}
-.pres-item .pres-caption{width:100%;background:var(--surface-3);color:var(--text);border:1px solid var(--border);border-radius:var(--r1);padding:4px 6px;font:12px inherit}
+.pres-item .pres-caption{width:100%;background:var(--surface-3);color:var(--text);border:1px solid var(--border);border-radius:var(--r1);padding:4px 6px;font-size:12px;font-family:inherit;line-height:1.4;resize:vertical;min-height:2.4em}
 .pres-item .pres-actions{display:flex;gap:var(--s1);align-items:center}
 .pres-item .pres-actions .spacer{flex:1}
 .pres-item .pres-actions .btn{padding:2px 7px;font-size:11px}
@@ -563,7 +569,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       <button class="btn btn-accent" data-act="genAll" id="genAllBtn">⚡ Generate All</button>
       <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
       <button class="btn" data-act="syncShotlist" title="Create shotlist rows for storyboards that have none">&#8645; Sync to Shotlist</button>
-      <button class="btn" data-act="addSelectedPres">+ Add to presentation</button>
+      <button class="btn" data-act="addSelectedPres" title="Add the selected storyboards to a presentation">+ Add to presentation</button>
       <select id="exportSel" class="select" title="Export data">
         <option value="">Export&hellip;</option>
         <option value="shots|csv">Storyboards &mdash; CSV</option>
@@ -603,7 +609,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
           <select id="genModelSel" class="select" title="Image model for this generation only" aria-label="Image model for this generation"></select>
           <span class="count" id="genCost" title="Estimated cost per generation"></span>
           <button id="editBtn" class="btn" data-act="editImg" title="Edit image (e)">&#9998; Edit image</button>
-          <button class="btn" data-act="addToPres">+ Presentation</button>
+          <button class="btn" data-act="addToPres" title="Add this storyboard to a presentation">+ Presentation</button>
           <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
           <select id="statusSelect" class="select" title="Set status (a to approve)">
             <option value="">Set status&hellip;</option>
@@ -2107,7 +2113,10 @@ async function fetchCosts(){
 }
 function refreshData(){
   fetchCosts();
-  return Promise.all([fetchShots(), fetchRefs(), fetchShotlist(), fetchPresentations()]).then(() => {
+  // Presentations are an add-on: a bad presentations.json must not stop the
+  // storyboard view from refreshing, so its error is reported on its own.
+  fetchPresentations().catch(e => toast(e.message, {error: true}));
+  return Promise.all([fetchShots(), fetchRefs(), fetchShotlist()]).then(() => {
     if (S.selectedKey && shotByKey(S.selectedKey)) selectShot(S.selectedKey, true);
     else clearViewer();
   }).catch(e => toast(e.message, {error: true}));
@@ -4720,6 +4729,7 @@ function renderPresentations(){
     items.innerHTML = '<div class="empty-state"><div class="big">This presentation is empty — add a storyboard frame</div></div>';
     return;
   }
+  const shotsByFrame = new Map(S.shots.filter(s => s._frame_file).map(s => [s._frame_file, s]));
   items.innerHTML = '<div class="pres-sheet">' + (p.items || []).map((item, i) => {
     const file = item.file || '';
     const kind = item.kind || 'frame';
@@ -4728,10 +4738,14 @@ function renderPresentations(){
     // A frame and a ref can share a file name, so every control carries both.
     const ref = ' data-pres-file="' + escA(file) + '" data-pres-kind="' + escA(kind) + '"';
     const draft = captionDraft && captionDraft.file === file && captionDraft.kind === kind;
+    const shot = kind === 'frame' ? shotsByFrame.get(file) : null;
+    const label = shot ? [shot.scene_number && 'Scene ' + shot.scene_number, shot.shot_number && 'Shot ' + shot.shot_number].filter(Boolean).join(' · ') : '';
+    const kindLabel = {frame: 'Frame', ref: 'Reference', generic: 'Generic'}[kind] || kind;
     return '<div class="pres-item">' +
-      '<img loading="lazy" src="' + escA(src) + '" alt="' + escA(name) + '">' +
-      '<div class="pres-file" title="' + escA(file) + '">' + esc(name) + '</div>' +
-      '<input class="pres-caption"' + ref + ' value="' + escA(draft ? captionDraft.value : (item.caption || '')) + '" placeholder="Caption">' +
+      '<div class="pres-thumb"><img loading="lazy" src="' + escA(src) + '" alt="' + escA(name) + '"></div>' +
+      '<div class="pres-meta"><span class="pres-label" title="' + escA(label || name) + '">' + esc(label || name) + '</span><span class="pres-kind">' + esc(kindLabel) + '</span></div>' +
+      (label ? '<div class="pres-file" title="' + escA(file) + '">' + esc(name) + '</div>' : '') +
+      '<textarea class="pres-caption" rows="2"' + ref + ' placeholder="Caption">' + esc(draft ? captionDraft.value : (item.caption || '')) + '</textarea>' +
       '<div class="pres-actions">' +
       '<button class="btn" data-act="presMoveLeft"' + ref + (i ? '' : ' disabled') + ' aria-label="Move left">←</button>' +
       '<button class="btn" data-act="presMoveRight"' + ref + (i === p.items.length - 1 ? ' disabled' : '') + ' aria-label="Move right">→</button>' +
@@ -4760,12 +4774,18 @@ function openPresentationPicker(files){
   if (!items.length) return toast('Select an image first', {error: true});
   S.pendingPresentationFiles = items;
   $('presPickList').innerHTML = S.presentations.length
-    ? S.presentations.map(p => '<button class="btn pres-pick" data-act="addPresPick" data-pres-id="' + escA(p.id) + '"><span>' + esc(p.name) + '</span><span class="count">' + (p.items || []).length + ' items</span></button>').join('')
+    ? S.presentations.map(p => '<button class="btn pres-pick" data-act="addPresPick" data-pres-id="' + escA(p.id) + '"><span>' + esc(p.name) + '</span><span class="count">' + plural((p.items || []).length, 'item') + '</span></button>').join('')
     : '<div class="empty-state">No presentations yet — create one below</div>';
   $('presNewName').value = '';
   openModal('presPickModal');
 }
+function plural(n, word){ return n + ' ' + word + (n === 1 ? '' : 's'); }
+function presentationItemCount(id){
+  const p = S.presentations.find(x => x.id === id);
+  return p ? (p.items || []).length : 0;
+}
 async function addFilesToPresentation(id, files){
+  const before = presentationItemCount(id);
   const byKind = new Map();
   for (const item of files){
     const kind = item.kind || 'frame';
@@ -4777,7 +4797,11 @@ async function addFilesToPresentation(id, files){
     api('api/presentations/add', {id, files: kindFiles, kind})));
   closeModal('presPickModal');
   await fetchPresentations();
-  toast(files.length + ' item' + (files.length === 1 ? '' : 's') + ' added to presentation');
+  const added = presentationItemCount(id) - before;
+  const already = files.length - added;
+  toast(added
+    ? plural(added, 'item') + ' added to presentation' + (already > 0 ? ' (' + already + ' already in it)' : '')
+    : (files.length === 1 ? 'Already in that presentation' : 'All already in that presentation'));
 }
 async function createPresentation(name){
   const d = await api('api/presentations', {name});
@@ -4788,6 +4812,8 @@ async function createPresentation(name){
 async function captionPresentationItem({file, kind}, caption){
   const p = selectedPresentation();
   if (!p) return;
+  const item = (p.items || []).find(x => x.file === file && (x.kind || 'frame') === kind);
+  if (item && (item.caption || '') === caption) return;
   await api('api/presentations/caption', {id: p.id, file, kind, caption});
   await fetchPresentations();
 }
@@ -4812,8 +4838,12 @@ $('presItems').addEventListener('blur', e => {
   if (!input) return;
   captionPresentationItem(presentationItemRef(input), input.value).catch(err => toast(err.message, {error: true}));
 }, true);
+// error events don't bubble, so catch missing images in the capture phase
+$('presItems').addEventListener('error', e => {
+  if (e.target.tagName === 'IMG') e.target.closest('.pres-item')?.classList.add('missing');
+}, true);
 $('presItems').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && e.target.closest('.pres-caption')) e.target.blur();
+  if (e.key === 'Enter' && e.target.closest('.pres-caption')){ e.preventDefault(); e.target.blur(); }
 });
 
 /* ============ Global action delegation (no inline onclick) ============ */
@@ -5002,7 +5032,8 @@ const ACTIONS = {
       endJob();
       const skipped = d.skipped || [];
       toast(skipped.length
-        ? 'PDF exported; skipped ' + skipped.length + ' missing item' + (skipped.length === 1 ? '' : 's') + ': ' + skipped.join(', ')
+        ? 'PDF exported; skipped ' + plural(skipped.length, 'missing item') + ': ' +
+          skipped.slice(0, 3).join(', ') + (skipped.length > 3 ? ' and ' + (skipped.length - 3) + ' more' : '')
         : 'PDF exported');
       const a = document.createElement('a');
       a.href = d.url;
@@ -5022,13 +5053,24 @@ const ACTIONS = {
   createPresAndAdd: async () => {
     const name = $('presNewName').value.trim();
     if (!name) return toast('Enter a presentation name', {error: true});
+    let created = null;
     try {
-      const p = await createPresentation(name);
-      await addFilesToPresentation(p.id, S.pendingPresentationFiles);
-    } catch (e){ toast(e.message, {error: true}); }
+      created = await createPresentation(name);
+      await addFilesToPresentation(created.id, S.pendingPresentationFiles);
+    } catch (e){
+      // Don't leave an empty presentation behind if nothing could be added.
+      if (created){
+        await fetchPresentations().catch(() => {});
+        if (S.presentations.some(x => x.id === created.id) && !presentationItemCount(created.id)){
+          await api('api/presentations/delete', {id: created.id}).catch(() => {});
+          await fetchPresentations().catch(() => {});
+        }
+      }
+      toast(e.message, {error: true});
+    }
   },
   presRemove: async el => {
-    try { await removePresentationItem(presentationItemRef(el)); toast('Frame removed'); }
+    try { await removePresentationItem(presentationItemRef(el)); toast('Removed from presentation'); }
     catch (e){ toast(e.message, {error: true}); }
   },
   presMoveLeft: el => reorderPresentation(presentationItemRef(el), -1).catch(e => toast(e.message, {error: true})),
