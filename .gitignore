@@ -17,6 +17,7 @@ generic/
 # Temporary tools
 .check.js
 .audit_*
+debug_*
 
 # Python
 __pycache__/
