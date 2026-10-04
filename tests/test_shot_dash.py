@@ -3082,3 +3082,91 @@ def test_screenplay_uploads_get_a_larger_body_limit(presentations_project):
     with pytest.raises(shot_dash.ApiError) as exc:
         handler._read_body()
     assert exc.value.status == 413
+
+
+def _fake_setup_reply(payload):
+    return {"model": "gpt-4o-test",
+            "choices": [{"message": {"content": json.dumps(payload)}}]}
+
+
+def test_suggest_setups_sends_scene_and_existing_and_parses(screenplay_project, monkeypatch):
+    handler, _, _ = screenplay_project
+    shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
+        handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
+    sent = {}
+
+    def fake_http(url, data=None, headers=None, timeout=None, method=None):
+        sent["body"] = json.loads(data)
+        return _fake_setup_reply({"reason": "Two beats.", "setups": [
+            {"framing": "wide", "lens": "24mm", "characters": ["BEN (V.O.)", "NOBODY"],
+             "beat": "waking", "instructions": "Ben wakes in a cheap motel bed."},
+            {"framing": "insert", "lens": "85mm", "characters": [], "instructions": "  "},
+            "junk"]})
+
+    monkeypatch.setattr(shot_dash, "get_openai_key", lambda: "sk-test")
+    monkeypatch.setattr(shot_dash, "_generic_http_json", fake_http)
+    result = shot_dash.Handler.POST_ROUTES["/api/screenplay/setups"](handler, {"scene": "11"})
+    brief = json.loads(sent["body"]["messages"][1]["content"])
+    assert brief["scene"] == "11" and brief["characters"] == ["BEN", "MARIE"]
+    assert brief["text"].startswith("BEN wakes.")
+    assert brief["existing_storyboards"] == []  # the fixture's rows have no instructions
+    assert sent["body"]["response_format"] == {"type": "json_object"}
+    assert result["reason"] == "Two beats." and result["model"] == "gpt-4o-test"
+    assert result["setups"] == [{"framing": "wide", "lens": "24mm", "beat": "waking",
+                                 "characters": ["BEN"],
+                                 "instructions": "Ben wakes in a cheap motel bed."}]
+
+
+def test_suggest_setups_bad_reply_and_unknown_scene(screenplay_project, monkeypatch):
+    handler, _, _ = screenplay_project
+    shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
+        handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
+    monkeypatch.setattr(shot_dash, "get_openai_key", lambda: "sk-test")
+    monkeypatch.setattr(shot_dash, "_generic_http_json",
+                        lambda *a, **k: {"choices": [{"message": {"content": "not json"}}]})
+    with pytest.raises(shot_dash.ApiError) as exc:
+        shot_dash.Handler.POST_ROUTES["/api/screenplay/setups"](handler, {"scene": "11"})
+    assert exc.value.status == 502
+    with pytest.raises(shot_dash.ApiError) as exc:
+        shot_dash.Handler.POST_ROUTES["/api/screenplay/setups"](handler, {"scene": "404"})
+    assert exc.value.status == 404
+
+
+def test_create_setups_adds_unrendered_rows_after_the_scene(screenplay_project, monkeypatch):
+    handler, project, _ = screenplay_project
+    shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
+        handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
+    monkeypatch.setattr(shot_dash, "_generic_http_json",
+                        lambda *a, **k: pytest.fail("creating setups must not call any API"))
+    result = shot_dash.Handler.POST_ROUTES["/api/screenplay/setups/create"](handler, {
+        "scene": "11", "setups": [
+            {"instructions": "Wide: Ben wakes.", "lens": "24mm", "characters": ["BEN"]},
+            {"instructions": "Insert: the empty bed.", "lens": "85mm", "characters": []}]})
+    rows, _ = shot_dash.read_csv()
+    order = [(r["scene_number"], r["shot_number"], r["output_file"]) for r in rows]
+    assert [o[0] for o in order] == ["11", "11", "11", "11", "99"]
+    new = [r for r in rows if r["output_file"] in result["created"]]
+    assert len(new) == 2 and len(set(result["created"])) == 2
+    assert [r["shot_number"] for r in new] == ["3", "4"]
+    assert all(r["status"] == "pending" and r["location"] == "INT. MOTEL ROOM -- DAY"
+               for r in new)
+    assert new[0]["characters"] == "Ben" and new[0]["lens"] == "24mm"
+    assert new[0]["fountain_text"].startswith("BEN wakes.")
+    assert not list((project / "frames").glob("*"))
+
+
+@pytest.mark.parametrize("data,message", [
+    ({"scene": "11", "setups": []}, "at least one"),
+    ({"scene": "11", "setups": [{"instructions": " "}]}, "needs instructions"),
+    ({"scene": "11", "setups": [{"instructions": "x"}] * 9}, "At most"),
+    ({"scene": "11", "setups": [{"instructions": "x"}], "status": "approved"}, "status"),
+    ({"scene": "", "setups": [{"instructions": "x"}]}, "Pick a scene"),
+])
+def test_create_setups_validation(screenplay_project, data, message):
+    handler, project, _ = screenplay_project
+    shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
+        handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
+    before = (project / "shots.csv").read_bytes()
+    with pytest.raises(shot_dash.ApiError, match=message):
+        shot_dash.Handler.POST_ROUTES["/api/screenplay/setups/create"](handler, data)
+    assert (project / "shots.csv").read_bytes() == before

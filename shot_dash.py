@@ -2984,6 +2984,69 @@ def _canon_texts(exts=(".fountain", ".txt", ".md")):
     return texts
 
 
+def build_new_shot_row(rows, fieldnames, data):
+    """A new storyboard row from create-style data, uniquified, autofilled
+    and with its curated prompt built. Returns (row, insert_position).
+    REQUIRES: CSV_LOCK held; the caller inserts the row and writes."""
+    new_row = {f: str(data.get(f, "") or "") for f in fieldnames}
+    if not new_row.get("status"):
+        new_row["status"] = "pending"
+    if not new_row.get("model"):
+        new_row["model"] = DEFAULT_MODEL
+    if not new_row.get("created_at"):
+        new_row["created_at"] = time.strftime("%Y-%m-%d")
+    sc = new_row.get("scene_number", "")
+    existing = [safe_int(r.get("shot_number")) for r in rows
+                if r.get("scene_number") == sc]
+    new_row["shot_number"] = str(max(existing) + 1 if existing else 1)
+    # Uniquify the output filename — duplicate output_files would
+    # break file-keyed lookups everywhere else.
+    of = (new_row.get("output_file") or "").strip()
+    if of:
+        taken = {(r.get("output_file") or "").strip() for r in rows}
+        if of in taken:
+            base, ext = os.path.splitext(of)
+            n = 2
+            while "%s_%d%s" % (base, n, ext) in taken:
+                n += 1
+            new_row["output_file"] = "%s_%d%s" % (base, n, ext)
+    autofill_shot(new_row)
+    # Build the full curated description on creation — lens, heroes,
+    # house style, everything — so the user sees exactly what generate
+    # will send. The marker at the end tells build_generation_prompt()
+    # to use it as-is instead of re-assembling.
+    if not (new_row.get("curated_description") or "").strip():
+        verbatim = (new_row.get("verbatim_instructions") or "").strip()
+        if verbatim:
+            curated = verbatim
+            tags = (new_row.get("hero_tags") or "").strip()
+            if tags:
+                heroes = load_heroes()
+                for h in heroes:
+                    if not h.get("archived"):
+                        if h.get("name", "") in [t.strip() for t in tags.split(",")] or h.get("id", "") in [t.strip() for t in tags.split(",")]:
+                            desc = (h.get("description") or "").strip()
+                            if desc:
+                                curated += ". Keep this element exactly consistent — " + desc
+            lens = (new_row.get("lens") or "28mm").strip()
+            if lens:
+                curated += ". Shot with " + lens + " lens"
+            loc = (new_row.get("location") or "").strip()
+            if loc:
+                curated += ". " + loc
+            curated += ". Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film. Scope " + (new_row.get("aspect_ratio") or "2.39:1").strip() + ". No text, no watermark, no logos."
+            new_row["curated_description"] = curated
+    # Insert after a specific row if after_file is provided
+    after_file = (data.get("after_file") or "").strip()
+    pos = len(rows)
+    if after_file:
+        for i, r in enumerate(rows):
+            if (r.get("output_file") or "").strip() == after_file:
+                pos = i + 1
+                break
+    return new_row, pos
+
+
 # -- Screenplay drafts ---------------------------------------------------------
 # A project's current screenplay lives in projects/<name>/screenplay/:
 #   screenplay.json   parsed scenes of the current draft + import history
@@ -3378,6 +3441,117 @@ def screenplay_characters_in(text, scene):
 def string_capwords(s):
     import string
     return string.capwords(s.lower())
+
+
+# -- Automatic setups ----------------------------------------------------------
+# A text model proposes camera setups for one scene; nothing is written until
+# the user picks which to add, and adding never renders images.
+SETUP_MODEL = os.environ.get("SHOTDASH_SETUP_MODEL", "gpt-4o")
+SETUP_MAX = 8
+SETUP_SCENE_CHARS = 12000
+SETUP_SYSTEM = (
+    "You are a storyboard artist working with a film director, breaking one "
+    "screenplay scene into camera setups to storyboard. Reply with JSON only: "
+    '{"reason": string, "setups": [{"framing": string, "lens": string, '
+    '"characters": [string], "beat": string, "instructions": string}]}.\n'
+    "Rules:\n"
+    "- A setup is a distinct camera position and framing. Use as few as the "
+    "scene needs: ONE when it is a single moment or one continuous action; "
+    "more only when the action, geography or dialogue genuinely needs "
+    "coverage. Never more than 8.\n"
+    "- The scene's existing storyboards are listed. Don't repeat coverage "
+    "they already provide; if they cover the scene, return no setups and "
+    "say so in reason.\n"
+    "- instructions: 1-3 sentences on exactly what the frame shows (who, "
+    "what they are doing, framing, composition, light), present tense, "
+    "visual only. No dialogue, no on-screen text.\n"
+    "- framing: e.g. wide, medium, close-up, insert, over-the-shoulder, "
+    "POV, two-shot, aerial. lens: a focal length such as 24mm, 35mm, 85mm.\n"
+    "- characters: names exactly as in the scene's character list, only "
+    "those visible in the frame. beat: the moment covered, in a few words.\n"
+    "- reason: one sentence on why this many setups.")
+
+
+def setup_scene(scene_number):
+    """The scene to break down: the imported draft, else the canon text."""
+    sc = str(scene_number or "").strip().upper()
+    if not sc:
+        raise ApiError("Pick a scene first", 400)
+    scene = screenplay_scene_map().get(sc)
+    if scene:
+        return scene
+    text = canon_scene_text(sc)
+    label = next((s["label"] for s in canon_scenes() if s["id"] == sc), "")
+    if not text:
+        raise ApiError("Scene %s isn't in the screenplay" % sc, 404)
+    return {"number": sc, "slugline": label, "characters": [], "text": text}
+
+
+def build_setup_request(scene, existing, model=None):
+    """Chat request for one scene's setups — pure, so it is testable."""
+    brief = {
+        "scene": scene["number"],
+        "heading": scene.get("slugline", ""),
+        "characters": scene.get("characters") or [],
+        "text": (scene.get("text") or "")[:SETUP_SCENE_CHARS],
+        "existing_storyboards": existing,
+    }
+    return {"model": model or SETUP_MODEL,
+            "response_format": {"type": "json_object"},
+            "temperature": 0.4,
+            "messages": [{"role": "system", "content": SETUP_SYSTEM},
+                         {"role": "user", "content": json.dumps(brief, ensure_ascii=False)}]}
+
+
+def parse_setup_response(resp, scene):
+    try:
+        data = json.loads(resp["choices"][0]["message"]["content"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise ApiError("The model's reply wasn't the expected JSON", 502)
+    if not isinstance(data, dict):
+        raise ApiError("The model's reply wasn't the expected JSON", 502)
+    allowed = {c.upper(): c for c in scene.get("characters") or []}
+    setups = []
+    for item in data.get("setups") or []:
+        if not isinstance(item, dict):
+            continue
+        instructions = str(item.get("instructions") or "").strip()
+        if not instructions:
+            continue
+        chars = []
+        for c in item.get("characters") or []:
+            name = character_cue_name(str(c))
+            if name and (not allowed or name in allowed) and name not in chars:
+                chars.append(name)
+        setups.append({
+            "framing": str(item.get("framing") or "").strip()[:40],
+            "lens": str(item.get("lens") or "").strip()[:40],
+            "beat": str(item.get("beat") or "").strip()[:120],
+            "characters": chars,
+            "instructions": instructions[:1200],
+        })
+    return {"scene": scene["number"], "heading": scene.get("slugline", ""),
+            "reason": str(data.get("reason") or "").strip()[:400],
+            "setups": setups[:SETUP_MAX], "model": resp.get("model") or SETUP_MODEL}
+
+
+def suggest_setups(scene_number, rows):
+    scene = setup_scene(scene_number)
+    existing = [(r.get("verbatim_instructions") or "").strip()[:400] for r in rows
+                if (r.get("scene_number") or "").strip().upper() == scene["number"]
+                and (r.get("status") or "") != "archived"
+                and (r.get("verbatim_instructions") or "").strip()]
+    key = get_openai_key()
+    if not key:
+        raise ApiError("OpenAI key not found - set OPENAI_API_KEY", 500)
+    resp = _generic_http_json(
+        "https://api.openai.com/v1/chat/completions",
+        data=json.dumps(build_setup_request(scene, existing)).encode(),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        timeout=120)
+    result = parse_setup_response(resp, scene)
+    result["existing"] = len(existing)
+    return result
 
 
 def canon_scenes():
@@ -5422,62 +5596,7 @@ class Handler(BaseHTTPRequestHandler):
     def api_create(self, data):
         with CSV_LOCK:
             rows, fieldnames = read_csv()
-            new_row = {f: str(data.get(f, "") or "") for f in fieldnames}
-            if not new_row.get("status"):
-                new_row["status"] = "pending"
-            if not new_row.get("model"):
-                new_row["model"] = DEFAULT_MODEL
-            if not new_row.get("created_at"):
-                new_row["created_at"] = time.strftime("%Y-%m-%d")
-            sc = new_row.get("scene_number", "")
-            existing = [safe_int(r.get("shot_number")) for r in rows
-                        if r.get("scene_number") == sc]
-            new_row["shot_number"] = str(max(existing) + 1 if existing else 1)
-            # Uniquify the output filename — duplicate output_files would
-            # break file-keyed lookups everywhere else.
-            of = (new_row.get("output_file") or "").strip()
-            if of:
-                taken = {(r.get("output_file") or "").strip() for r in rows}
-                if of in taken:
-                    base, ext = os.path.splitext(of)
-                    n = 2
-                    while "%s_%d%s" % (base, n, ext) in taken:
-                        n += 1
-                    new_row["output_file"] = "%s_%d%s" % (base, n, ext)
-            autofill_shot(new_row)
-            # Build the full curated description on creation — lens, heroes,
-            # house style, everything — so the user sees exactly what generate
-            # will send. The marker at the end tells build_generation_prompt()
-            # to use it as-is instead of re-assembling.
-            if not (new_row.get("curated_description") or "").strip():
-                verbatim = (new_row.get("verbatim_instructions") or "").strip()
-                if verbatim:
-                    curated = verbatim
-                    tags = (new_row.get("hero_tags") or "").strip()
-                    if tags:
-                        heroes = load_heroes()
-                        for h in heroes:
-                            if not h.get("archived"):
-                                if h.get("name", "") in [t.strip() for t in tags.split(",")] or h.get("id", "") in [t.strip() for t in tags.split(",")]:
-                                    desc = (h.get("description") or "").strip()
-                                    if desc:
-                                        curated += ". Keep this element exactly consistent — " + desc
-                    lens = (new_row.get("lens") or "28mm").strip()
-                    if lens:
-                        curated += ". Shot with " + lens + " lens"
-                    loc = (new_row.get("location") or "").strip()
-                    if loc:
-                        curated += ". " + loc
-                    curated += ". Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film. Scope " + (new_row.get("aspect_ratio") or "2.39:1").strip() + ". No text, no watermark, no logos."
-                    new_row["curated_description"] = curated
-            # Insert after a specific row if after_file is provided
-            after_file = (data.get("after_file") or "").strip()
-            pos = len(rows)
-            if after_file:
-                for i, r in enumerate(rows):
-                    if (r.get("output_file") or "").strip() == after_file:
-                        pos = i + 1
-                        break
+            new_row, pos = build_new_shot_row(rows, fieldnames, data)
             rows.insert(pos, new_row)
             write_csv(rows, fieldnames)
         self._json({"ok": True, "row": new_row})
@@ -6702,6 +6821,60 @@ class Handler(BaseHTTPRequestHandler):
         self._json(result)
         return result
 
+    def api_screenplay_setups(self, data):
+        """Suggest camera setups for one scene. Writes nothing."""
+        with CSV_LOCK:
+            rows, _ = read_csv()
+        result = suggest_setups(data.get("scene"), rows)
+        self._json(result)
+        return result
+
+    def api_screenplay_setups_create(self, data):
+        """Add chosen setups to the board as storyboards, after the scene's
+        last existing storyboard. Never renders: images are generated only
+        when the user asks."""
+        scene = setup_scene(data.get("scene"))
+        setups = data.get("setups")
+        if not isinstance(setups, list) or not setups:
+            raise ApiError("Pick at least one setup", 400)
+        if len(setups) > SETUP_MAX:
+            raise ApiError("At most %d setups at a time" % SETUP_MAX, 400)
+        status = data.get("status") or "pending"
+        if status not in ("pending", "curated"):
+            raise ApiError("status must be pending or curated", 400)
+        prefix = active_project().get("file_prefix") or "shot"
+        created = []
+        with CSV_LOCK:
+            rows, fieldnames = read_csv()
+            after = ""
+            for r in rows:
+                if (r.get("scene_number") or "").strip().upper() == scene["number"]:
+                    after = (r.get("output_file") or "").strip() or after
+            for item in setups:
+                if not isinstance(item, dict):
+                    raise ApiError("Each setup must be an object", 400)
+                instructions = str(item.get("instructions") or "").strip()
+                if not instructions:
+                    raise ApiError("Each setup needs instructions", 400)
+                chars = [string_capwords(character_cue_name(str(c)))
+                         for c in item.get("characters") or [] if str(c).strip()]
+                row, pos = build_new_shot_row(rows, fieldnames, {
+                    "scene_number": scene["number"],
+                    "verbatim_instructions": instructions,
+                    "lens": str(item.get("lens") or "").strip(),
+                    "characters": ", ".join(chars),
+                    "status": status,
+                    "output_file": "%s_sc_%s_v1.png" % (prefix, _slug(scene["number"]) or "x"),
+                    "after_file": after,
+                })
+                rows.insert(pos, row)
+                after = row["output_file"]
+                created.append(row)
+            write_csv(rows, fieldnames)
+        result = {"ok": True, "created": [r["output_file"] for r in created]}
+        self._json(result)
+        return result
+
     # === PRESENTATION ENDPOINTS ===
     def _presentation_response(self, data, action):
         result = mutate_presentation(data, action)
@@ -6866,6 +7039,8 @@ class Handler(BaseHTTPRequestHandler):
 Handler.POST_ROUTES = {
     "/api/screenplay/preview": Handler.api_screenplay_preview,
     "/api/screenplay/import": Handler.api_screenplay_import,
+    "/api/screenplay/setups": Handler.api_screenplay_setups,
+    "/api/screenplay/setups/create": Handler.api_screenplay_setups_create,
     "/api/presentations": Handler.api_presentations,
     "/api/presentations/rename": Handler.api_presentations_rename,
     "/api/presentations/delete": Handler.api_presentations_delete,
