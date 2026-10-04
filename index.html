@@ -1120,8 +1120,8 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 <h3>Screenplay</h3>
 <div class="sp-current" id="spCurrent"></div>
 <div class="field"><label for="spFile">Import a new draft</label>
-  <input type="file" id="spFile" accept=".fdx,.fountain,.fadein,.pdf">
-  <div class="hint">Fade In project (<span class="mono">.fadein</span>), Final Draft export (<span class="mono">.fdx</span>, File &rsaquo; Export &rsaquo; Final Draft, scene numbers on), a PDF export, or Fountain (<span class="mono">.fountain</span>).</div>
+  <input type="file" id="spFile">
+  <div class="hint">Fade In project (<span class="mono">.fadein</span>), Final Draft export (<span class="mono">.fdx</span>), PDF export, or Fountain (<span class="mono">.fountain</span>) &mdash; up to about 7 MB. No file-type filter, so nothing appears greyed out; the dialog checks the file you pick.</div>
   <div class="err" id="spErr"></div>
 </div>
 <div class="sp-preview" id="spPreview"></div>
@@ -4974,6 +4974,19 @@ $('spFile').addEventListener('change', async () => {
   $('spErr').classList.remove('on');
   $('spRefreshField').style.display = 'none';
   if (!file) return;
+  const okExt = /\.(fdx|fountain|fadein|pdf)$/i.test(file.name || '');
+  if (!okExt){
+    $('spErr').textContent = 'Pick a .fadein, .fdx, .pdf or .fountain file — ' +
+      (file.name || 'that file') + ' is not one of them.';
+    $('spErr').classList.add('on');
+    return;
+  }
+  if (file.size > 7 * 1024 * 1024){
+    $('spErr').textContent = 'That file is ' + Math.round(file.size / 1048576) +
+      ' MB — the import limit is about 7 MB.';
+    $('spErr').classList.add('on');
+    return;
+  }
   try {
     const binary = /\.(fadein|pdf)$/i.test(file.name || '');
     const content = binary ? await fileB64(file) : await file.text();
