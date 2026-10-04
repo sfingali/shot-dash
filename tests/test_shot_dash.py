@@ -2516,7 +2516,7 @@ def test_presentations_ids_duplicates_and_partial_reorder(presentations_project)
     pres = presentation_post(handler, "add", id=pid, files=["a", "b", "a", "c", "d"], kind="ref")["presentation"]
     assert [i["file"] for i in pres["items"]] == ["a", "b", "c", "d"]
     assert all(i["kind"] == "ref" for i in pres["items"])
-    pres = presentation_post(handler, "reorder", id=pid, order=["c", "c", "unknown"])["presentation"]
+    pres = presentation_post(handler, "reorder", id=pid, order=["c", "c", "unknown"], kind="ref")["presentation"]
     assert [i["file"] for i in pres["items"]] == ["c", "a", "b", "d"]
 
 
@@ -2528,6 +2528,40 @@ def test_presentations_dedupe_is_keyed_by_file_and_kind(presentations_project):
     assert [(item["file"], item["kind"]) for item in pres["items"]] == [
         ("shared.png", "frame"), ("shared.png", "ref")]
     assert presentation_post(handler, "add", id=pid, files=["shared.png"], kind="ref")["presentation"]["items"] == pres["items"]
+
+
+def test_presentations_same_file_different_kind_are_separate_items(presentations_project):
+    handler, _ = presentations_project
+    pid = presentation_post(handler, name="Deck")["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["dup.png", "other.png"])
+    presentation_post(handler, "add", id=pid, files=["dup.png"], kind="ref")
+    pres = presentation_post(handler, "caption", id=pid, file="dup.png", kind="ref",
+                             caption="Ref caption")["presentation"]
+    assert [(i["file"], i["kind"], i["caption"]) for i in pres["items"]] == [
+        ("dup.png", "frame", ""), ("other.png", "frame", ""), ("dup.png", "ref", "Ref caption")]
+    pres = presentation_post(handler, "reorder", id=pid, order=[
+        {"file": "dup.png", "kind": "ref"}, "other.png"])["presentation"]
+    assert [(i["file"], i["kind"]) for i in pres["items"]] == [
+        ("dup.png", "ref"), ("other.png", "frame"), ("dup.png", "frame")]
+    pres = presentation_post(handler, "remove", id=pid, file="dup.png")["presentation"]
+    assert [(i["file"], i["kind"]) for i in pres["items"]] == [
+        ("dup.png", "ref"), ("other.png", "frame")]
+
+
+@pytest.mark.parametrize("action,data", [
+    ("add", {"files": ["a.png"], "kind": "bogus"}),
+    ("remove", {"file": "a.png", "kind": "bogus"}),
+    ("caption", {"file": "a.png", "kind": ""}),
+    ("reorder", {"order": [{"file": "a.png", "kind": "bogus"}]}),
+])
+def test_presentations_reject_unknown_kind(presentations_project, action, data):
+    handler, path = presentations_project
+    pid = presentation_post(handler, name="Name")["presentation"]["id"]
+    before = path.read_bytes()
+    with pytest.raises(shot_dash.ApiError, match="^Kind must be one of") as exc:
+        presentation_post(handler, action, id=pid, **data)
+    assert exc.value.status == 400
+    assert path.read_bytes() == before
 
 
 def test_presentations_concurrent_writes(presentations_project):

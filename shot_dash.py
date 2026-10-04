@@ -1290,6 +1290,22 @@ def presentation_text(value, message):
     return value.strip()
 
 
+PRESENTATION_KINDS = ("frame", "ref", "generic")
+
+
+def presentation_kind(value):
+    """Validate an item kind; omitted means "frame", matching the add default."""
+    kind = "frame" if value is None else value
+    if kind not in PRESENTATION_KINDS:
+        raise ApiError("Kind must be one of: %s" % ", ".join(PRESENTATION_KINDS), 400)
+    return kind
+
+
+def presentation_key(item):
+    # Items are identified by (file, kind): a frame and a ref may share a name.
+    return (item["file"], item.get("kind", "frame"))
+
+
 def mutate_presentation(data, action):
     with PRESENTATIONS_LOCK:
         store = load_presentations()
@@ -1318,10 +1334,8 @@ def mutate_presentation(data, action):
                 if not isinstance(files, list) or not files:
                     raise ApiError("Files are required", 400)
                 files = [presentation_text(f, "File is required") for f in files]
-                kind = data.get("kind", "frame")
-                if not isinstance(kind, str) or not kind.strip():
-                    raise ApiError("Kind is required", 400)
-                existing = {(item["file"], item.get("kind", "frame")) for item in items}
+                kind = presentation_kind(data.get("kind"))
+                existing = {presentation_key(item) for item in items}
                 for file in files:
                     key = (file, kind)
                     if key not in existing:
@@ -1332,20 +1346,31 @@ def mutate_presentation(data, action):
                 order = data.get("order")
                 if not isinstance(order, list):
                     raise ApiError("Order must be a list", 400)
-                order = [presentation_text(f, "File is required") for f in order]
+                # Entries are {file, kind} objects, or bare file names that
+                # take the request-level kind (default "frame").
+                default_kind = presentation_kind(data.get("kind"))
+                keys = []
+                for entry in order:
+                    if isinstance(entry, dict):
+                        keys.append((presentation_text(entry.get("file"), "File is required"),
+                                     presentation_kind(entry.get("kind"))))
+                    else:
+                        keys.append((presentation_text(entry, "File is required"), default_kind))
                 positions = {}
-                for file in order:
-                    positions.setdefault(file, len(positions))
-                items.sort(key=lambda item: positions.get(item["file"], len(positions)))
+                for key in keys:
+                    positions.setdefault(key, len(positions))
+                items.sort(key=lambda item: positions.get(presentation_key(item), len(positions)))
             else:
-                file = presentation_text(data.get("file"), "File is required")
+                key = (presentation_text(data.get("file"), "File is required"),
+                       presentation_kind(data.get("kind")))
                 if action == "remove":
-                    presentation["items"] = [item for item in items if item["file"] != file]
+                    presentation["items"] = [item for item in items
+                                             if presentation_key(item) != key]
                 elif action == "caption":
                     caption = data.get("caption", "")
                     if not isinstance(caption, str):
                         raise ApiError("Caption must be a string", 400)
-                    item = next((item for item in items if item["file"] == file), None)
+                    item = next((item for item in items if presentation_key(item) == key), None)
                     if item is None:
                         raise ApiError("File not found", 404)
                     item["caption"] = caption
@@ -1448,7 +1473,8 @@ def build_presentation_pdf(presentation):
         y = margin + (box_h - image.height) // 2
         page.paste(image, (x, y))
 
-        row = by_file.get((item.get("file") or "").strip(), {})
+        row = (by_file.get((item.get("file") or "").strip(), {})
+               if item.get("kind", "frame") == "frame" else {})
         shot = (row.get("shot_number") or "").strip()
         scene = (row.get("scene_number") or "").strip()
         label = " / ".join(value for value in (shot, scene) if value)
