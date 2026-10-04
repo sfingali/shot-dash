@@ -3159,7 +3159,7 @@ def test_create_setups_adds_unrendered_rows_after_the_scene(screenplay_project, 
     ({"scene": "11", "setups": []}, "at least one"),
     ({"scene": "11", "setups": [{"instructions": " "}]}, "needs instructions"),
     ({"scene": "11", "setups": [{"instructions": "x"}] * 9}, "At most"),
-    ({"scene": "11", "setups": [{"instructions": "x"}], "status": "approved"}, "status"),
+    ({"scene": "11", "setups": [{"instructions": "x"}], "status": "approved"}, "always pending"),
     ({"scene": "", "setups": [{"instructions": "x"}]}, "Pick a scene"),
 ])
 def test_create_setups_validation(screenplay_project, data, message):
@@ -3316,7 +3316,7 @@ def test_normalize_board_fixes_duplicates_numbers_and_order(presentations_projec
     assert [r["scene_order"] for r in rows] == ["2", "1", "1", "1"]
     assert [r["shot_number"] for r in rows] == ["3", "1", "2", "4"]
     again = shot_dash.normalize_board(rows)
-    assert again == {"duplicates": [], "renumbered": 0, "ordered": 0}
+    assert again == {"duplicates": [], "renumbered": 0, "ordered": 0, "statuses": 0}
 
 
 def test_unique_numbers_are_never_renumbered(presentations_project):
@@ -3399,3 +3399,18 @@ def test_write_csv_never_persists_duplicate_files(screenplay_project):
     shot_dash.write_csv(rows, fieldnames)
     names = [r["output_file"] for r in shot_dash.read_csv()[0]]
     assert len(names) == len(set(names))
+
+
+def test_retired_statuses_migrate_and_are_refused(screenplay_project):
+    from PIL import Image
+    handler, project, _ = screenplay_project
+    Image.new("RGB", (8, 8)).save(project / "frames" / "a.png")
+    rows, fieldnames = shot_dash.read_csv()
+    rows[0]["status"], rows[1]["status"], rows[2]["status"] = "approved", "selected", "curated"
+    shot_dash.write_csv(rows, fieldnames)
+    report = shot_dash.ensure_board_invariants()
+    assert report["statuses"] == 3
+    by = {r["output_file"]: r["status"] for r in shot_dash.read_csv()[0]}
+    assert by == {"a.png": "generated", "b.png": "pending", "c.png": "pending"}
+    with pytest.raises(shot_dash.ApiError, match="Status must be one of"):
+        shot_dash.Handler.api_update(handler, {"output_file": "a.png", "field": "status", "value": "approved"})
