@@ -219,6 +219,12 @@ td.sl-sel .btn:hover{color:var(--red)}
 .sp-preview .sp-warn{color:var(--red);border:1px solid var(--red);border-radius:var(--r1);padding:var(--s2)}
 .sp-preview .sp-note{color:var(--text-faint)}
 #setupsModal .modal-inner{max-width:760px}
+.gen-opts{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2) var(--s3)}
+.modal-inner .gen-check{display:flex;align-items:center;gap:var(--s2);text-transform:none;letter-spacing:0;font-size:12px;color:var(--text);cursor:pointer;margin:0 0 var(--s2)}
+.modal-inner .gen-check input{width:auto;margin:0;accent-color:var(--accent)}
+.gen-summary{margin-top:var(--s3);padding:var(--s3);border:1px solid var(--border);border-radius:var(--r2);background:var(--surface-2);font-size:13px;line-height:1.5}
+.gen-summary b{color:var(--accent)}
+.gen-summary .gen-scenes{font-size:11px;color:var(--text-dim);margin-top:var(--s1);font-family:var(--mono);word-break:break-word}
 .setup-scene{display:flex;gap:var(--s2)}
 .setup-scene input{flex:1}
 .setup-scene .btn{flex:0 0 auto}
@@ -615,7 +621,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       <select id="qualitySel" class="select" title="Render quality (saved to project)"></select>
       <select id="modelSel" class="select" title="Image model (saved to project)"></select>
       <button class="btn btn-accent" data-act="newShot">+ New storyboard</button>
-      <button class="btn btn-accent" data-act="genAll" id="genAllBtn">⚡ Generate All</button>
+      <button class="btn btn-accent" data-act="genAll" id="genAllBtn" title="Choose scenes and render their storyboards — shows the total cost first">⚡ Generate…</button>
       <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
       <button class="btn" data-act="syncShotlist" title="Create shotlist rows for storyboards that have none">&#8645; Sync to Shotlist</button>
       <button class="btn" data-act="openScreenplay" title="Import or update the screenplay draft (.fdx from Fade In / Final Draft, or .fountain)">&#128220; Screenplay</button>
@@ -1148,6 +1154,28 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 <div class="modal-foot">
   <button class="btn" data-act="close" data-modal="screenplayModal">Cancel</button>
   <button class="btn btn-accent" data-act="importScreenplay" id="spImportBtn" disabled>Import draft</button>
+</div>
+</div>
+</div>
+
+<div class="modal" id="genModal">
+<div class="modal-inner">
+<h3>Generate storyboards</h3>
+<div class="field"><label for="genScenes">Scenes</label>
+  <input id="genScenes" placeholder="All scenes — or e.g. 1-20, 45, 50A" list="canonSceneList" autocomplete="off">
+  <div class="hint">Ranges and single scenes, separated by commas. Leave blank for every scene.</div>
+</div>
+<label class="gen-check" id="genSelectedWrap"><input type="checkbox" id="genSelected"> <span id="genSelectedLabel">Only the selected storyboards</span></label>
+<label class="gen-check"><input type="checkbox" id="genMissing" checked> Only storyboards without an image (untick to render new versions)</label>
+<div class="gen-opts">
+  <div class="field"><label for="genLimit">At most</label><input id="genLimit" type="number" min="1" placeholder="no limit"></div>
+  <div class="field"><label for="genDlgQuality">Quality</label><select id="genDlgQuality"></select></div>
+  <div class="field" style="grid-column:1/-1"><label for="genDlgModel">Image model</label><select id="genDlgModel"></select></div>
+</div>
+<div class="gen-summary" id="genSummary"></div>
+<div class="modal-foot">
+  <button class="btn" data-act="close" data-modal="genModal">Cancel</button>
+  <button class="btn btn-accent" data-act="runGenerate" id="genRunBtn" disabled>Generate</button>
 </div>
 </div>
 </div>
@@ -3383,7 +3411,8 @@ const GEN_BATCH_CONCURRENCY = 5;
    entering 'running', then settling 'done'/'failed'). `results` is a fresh
    copy of the per-shot status list in ORIGINAL INPUT ORDER — each entry is
    {key, status, output_file, error}. Returns {ok, fail, files, results}. */
-async function batchGenerate(shots, concurrency, onProgress, batchId){
+async function batchGenerate(shots, concurrency, onProgress, batchId, opts){
+  opts = opts || {};
   let ok = 0, fail = 0;
   const files = [];
   const total = shots.length;
@@ -3403,8 +3432,10 @@ async function batchGenerate(shots, concurrency, onProgress, batchId){
       r.status = 'running';
       report();
       try {
-        const quality = $('genQualitySel').value;   // '' = project default
-        const model = $('genModelSel').value || DEFAULT_IMAGE_MODEL;
+        // The Generate dialog passes its own choices; otherwise the
+        // viewer's "This render" selectors apply.
+        const quality = opts.quality !== undefined ? opts.quality : $('genQualitySel').value;   // '' = project default
+        const model = opts.model || $('genModelSel').value || DEFAULT_IMAGE_MODEL;
         const body = Object.assign({model}, p);
         if (quality) body.quality = quality;
         if (batchId){
@@ -3432,7 +3463,8 @@ async function batchGenerate(shots, concurrency, onProgress, batchId){
    #bpModal, minus the blocking. Returns batchGenerate's
    {ok, fail, files, results} — callers (genAll, createShot) still
    destructure {ok, fail, files}. */
-async function runBatchGenerate(shots){
+async function runBatchGenerate(shots, opts){
+  opts = opts || {};
   const total = shots.length;
   const rows = shots.map((s, i) => {
     const key = keyFor(s, S.shots.indexOf(s));
@@ -3465,8 +3497,8 @@ async function runBatchGenerate(shots){
         kind: 'generate_all',
         files: queuedFiles,
         title: titleFor(null),
-        quality: $('genQualitySel').value || S.settings.quality || 'medium',
-        model: $('genModelSel').value || DEFAULT_IMAGE_MODEL
+        quality: (opts.quality !== undefined ? opts.quality : $('genQualitySel').value) || S.settings.quality || 'medium',
+        model: opts.model || $('genModelSel').value || DEFAULT_IMAGE_MODEL
       });
       batchId = start.job_id;
     }
@@ -3487,7 +3519,7 @@ async function runBatchGenerate(shots){
                      r.status === 'running' ? 'Generating…' : 'Pending';
       });
       dockRender();
-    }, batchId);
+    }, batchId, opts);
 
     dockFinish(jobId, {
       title: 'Generation complete',
@@ -3501,7 +3533,7 @@ async function runBatchGenerate(shots){
           .map(r => { const f = shotByKey(r.key); return f ? f.shot : null; })
           .filter(Boolean);
         if (!failedShots.length) return;
-        await runBatchGenerate(failedShots);
+        await runBatchGenerate(failedShots, opts);
         await refreshData();
       } : null
     });
@@ -5148,6 +5180,85 @@ async function importScreenplay(){
   }
 }
 
+/* ============ Generate dialog ============ */
+/* "1-20, 45, 50A" -> predicate on a scene number. A range matches by the
+   number part, so 12A is inside 1-20. Blank means every scene. */
+function sceneMatcher(spec){
+  const parts = String(spec || '').split(',').map(x => x.trim().toUpperCase()).filter(Boolean);
+  if (!parts.length) return () => true;
+  const singles = new Set(), ranges = [];
+  for (const part of parts){
+    const m = part.match(/^(\d+)\s*[-–]\s*(\d+)$/);
+    if (m) ranges.push([+m[1], +m[2]].sort((a, b) => a - b)); else singles.add(part);
+  }
+  return sc => {
+    sc = String(sc || '').trim().toUpperCase();
+    if (singles.has(sc)) return true;
+    const n = parseInt(sc, 10);
+    return !isNaN(n) && ranges.some(([a, b]) => n >= a && n <= b);
+  };
+}
+function generateCandidates(){
+  const inScene = sceneMatcher($('genScenes').value);
+  const onlySel = $('genSelected').checked && S.selectedKeys.size;
+  const missing = $('genMissing').checked;
+  let list = displayedShotsInBoardOrder().filter(({s, key}) =>
+    s.status !== 'archived' && inScene(s.scene_number) &&
+    (!onlySel || S.selectedKeys.has(key)) && (!missing || !s._frame_url));
+  const limit = parseInt($('genLimit').value, 10);
+  if (limit > 0) list = list.slice(0, limit);
+  return list;
+}
+function displayedShotsInBoardOrder(){
+  return S.shots.map((s, i) => ({s, i, key: keyFor(s, i)})).sort(compareBoard);
+}
+function costNumber(q){ return parseFloat(String(qualityCost(q) || '').replace(/[^0-9.]/g, '')) || 0; }
+function updateGenSummary(){
+  const list = generateCandidates();
+  const q = $('genDlgQuality').value || S.settings.quality || 'medium';
+  const each = costNumber(q);
+  const scenes = [...new Set(list.map(x => x.s.scene_number || '—'))];
+  $('genSummary').innerHTML = list.length
+    ? '<b>' + plural(list.length, 'storyboard') + '</b> in ' + plural(scenes.length, 'scene') +
+      (each ? ' · est. <b>$' + (each * list.length).toFixed(2) + '</b> total ($' + each.toFixed(2) + ' each at ' + esc(q) + ')' : '') +
+      '<div class="gen-scenes">Scenes: ' + esc(idList(scenes, 40)) + '</div>'
+    : 'Nothing to generate with these options.';
+  $('genRunBtn').disabled = !list.length;
+  $('genRunBtn').textContent = list.length ? 'Generate ' + list.length : 'Generate';
+}
+function openGenerate(){
+  const n = S.selectedKeys.size;
+  $('genSelectedWrap').style.display = n ? '' : 'none';
+  $('genSelected').checked = !!n;
+  // Picking storyboards by hand usually means "render these", images or not.
+  $('genMissing').checked = !n;
+  $('genScenes').value = '';
+  $('genLimit').value = '';
+  $('genSelectedLabel').textContent = 'Only the ' + plural(n, 'selected storyboard');
+  const qs = (S.qualities || ['low', 'medium', 'high']);
+  const defQ = S.settings.quality || 'medium';
+  $('genDlgQuality').innerHTML = qs.map(q => '<option value="' + escA(q) + '"' + (q === defQ ? ' selected' : '') + '>' +
+    esc(q) + (qualityCost(q) ? ' — ' + esc(qualityCost(q)) + ' each' : '') + (q === defQ ? ' (default)' : '') + '</option>').join('');
+  const defM = S.settings.model || DEFAULT_IMAGE_MODEL;
+  $('genDlgModel').innerHTML = (S.models || []).map(m => '<option value="' + escA(m.id) + '"' + (m.id === defM ? ' selected' : '') + '>' +
+    esc(m.label) + (m.id === defM ? ' (default)' : '') + '</option>').join('');
+  openModal('genModal');
+  updateGenSummary();
+  $('genScenes').focus();
+}
+['genScenes', 'genLimit'].forEach(id => $(id).addEventListener('input', updateGenSummary));
+['genSelected', 'genMissing', 'genDlgQuality', 'genDlgModel'].forEach(id => $(id).addEventListener('change', updateGenSummary));
+async function runGenerate(){
+  const list = generateCandidates();
+  if (!list.length) return;
+  const quality = $('genDlgQuality').value, model = $('genDlgModel').value;
+  closeModal('genModal');
+  const {ok, fail, files} = await runBatchGenerate(list.map(x => x.s), {quality, model});
+  toast('Generated: ' + ok + ' ok' + (fail ? ', ' + fail + ' failed' : ''), fail && !ok ? {error: true} : {});
+  await refreshData();
+  if (files[0] && shotByKey(files[0])) selectShot(files[0]);
+}
+
 /* ============ Automatic setups ============ */
 function openSetups(scene){
   $('setupScene').value = scene || '';
@@ -5269,21 +5380,8 @@ const ACTIONS = {
     $('projName').focus();
   },
   createProject,
-  genAll: async () => {
-    const pending = S.shots.filter(s => s.status !== 'archived' && !s._frame_url);
-    if (!pending.length) { toast('All storyboards already have images', {error: true}); return; }
-    // Use the same quality/model the batch will send so the estimate matches reality.
-    const q = $('genQualitySel').value || S.settings.quality || 'medium';
-    const cost = qualityCost(q);
-    const model = $('genModelSel').value || DEFAULT_IMAGE_MODEL;
-    const modelLabel = (S.models.find(m => m.id === model) || {}).label || model;
-    if (!await confirmDlg('Generate ' + pending.length + ' storyboard' + (pending.length === 1 ? '' : 's') + ' at ' + q + ' quality with ' + modelLabel + (cost ? ' — est. ' + cost + ' each' : '') + '?', 'Generate All')) return;
-    // Parallel batches of GEN_BATCH_CONCURRENCY (matches backend GEN_CONCURRENCY).
-    const {ok, fail, files} = await runBatchGenerate(pending);
-    toast('Generated: ' + ok + ' ok' + (fail ? ', ' + fail + ' failed' : ''), fail && !ok ? {error: true} : {});
-    await refreshData();
-    if (files[0] && shotByKey(files[0])) selectShot(files[0]);
-  },
+  genAll: openGenerate,
+  runGenerate,
   descGenAll: async () => {
     const cat = S.descCat;
     const label = (DESC_CATS.find(c => c[0] === cat) || [cat, cat])[1];
