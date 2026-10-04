@@ -87,6 +87,14 @@ button{font:inherit;color:inherit}
 .toolbar{display:flex;align-items:center;gap:var(--s2);padding:var(--s2) var(--s4);background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;flex-wrap:wrap;row-gap:var(--s2);min-height:38px}
 .toolbar>*{flex-shrink:0}
 .toolbar .spacer{flex:1;min-width:0}
+.sel-label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--text-faint);font-weight:600;white-space:nowrap}
+.menu-wrap{position:relative}
+.menu{position:absolute;top:calc(100% + 4px);right:0;z-index:50;min-width:250px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--r2);box-shadow:0 12px 32px rgba(0,0,0,.45);padding:var(--s1);display:flex;flex-direction:column}
+.menu[hidden]{display:none}
+.menu button{all:unset;box-sizing:border-box;padding:7px 10px;border-radius:var(--r1);font-size:13px;color:var(--text);cursor:pointer;white-space:nowrap}
+.menu button:hover,.menu button:focus-visible{background:var(--surface-2)}
+.menu .menu-sep{height:1px;background:var(--border);margin:var(--s1) 0}
+.menu .menu-label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--text-faint);padding:4px 10px 2px}
 /* On narrow screens, let the toolbar wrap naturally with tighter spacing */
 @media(max-width:1100px){.toolbar{gap:4px;padding-left:var(--s2);padding-right:var(--s2)}}
 @media(max-width:700px){.toolbar{gap:3px;padding:var(--s1) var(--s2)}}
@@ -630,25 +638,34 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
         <button class="vt-btn active" data-view="grid" title="Table view" aria-pressed="true">&#9636; Grid</button>
         <button class="vt-btn" data-view="board" title="Board / contact-sheet view" aria-pressed="false">&#9638; Board</button>
       </div>
-      <select id="qualitySel" class="select" title="Render quality (saved to project)"></select>
-      <select id="modelSel" class="select" title="Image model (saved to project)"></select>
       <button class="btn btn-accent" data-act="newShot">+ New storyboard</button>
       <button class="btn btn-accent" data-act="genAll" id="genAllBtn" title="Choose scenes and render their storyboards — shows the total cost first">⚡ Generate…</button>
-      <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
-      <button class="btn" data-act="syncShotlist" title="Create shotlist rows for storyboards that have none">&#8645; Sync to Shotlist</button>
-      <button class="btn" data-act="openScreenplay" title="Import or update the screenplay draft (.fdx from Fade In / Final Draft, or .fountain)">&#128220; Screenplay</button>
-      <button class="btn" data-act="addSelectedPres" title="Add the selected storyboards to a presentation">+ Add to presentation</button>
-      <select id="exportSel" class="select" title="Export data">
-        <option value="">Export&hellip;</option>
-        <option value="shots|csv">Storyboards &mdash; CSV</option>
-        <option value="shotlist|csv">Shotlist &mdash; CSV</option>
-        <option value="shots|json">Storyboards &mdash; JSON</option>
-        <option value="shotlist|json">Shotlist &mdash; JSON</option>
-        <option value="all|json">Full project &mdash; JSON</option>
-      </select>
+      <div class="menu-wrap">
+        <button class="btn" id="dataMenuBtn" data-act="toggleDataMenu" aria-haspopup="true" aria-expanded="false" aria-controls="dataMenu">Script &amp; data &#9662;</button>
+        <div class="menu" id="dataMenu" role="menu" hidden>
+          <button role="menuitem" data-act="openScreenplay">&#128220; Screenplay draft&hellip;</button>
+          <button role="menuitem" data-act="openFill">&#10022; Fill unboarded scenes&hellip;</button>
+          <button role="menuitem" data-act="openLook">&#127912; Project look&hellip;</button>
+          <div class="menu-sep"></div>
+          <button role="menuitem" data-act="syncShotlist">&#8645; Sync to Shotlist</button>
+          <button role="menuitem" data-act="addSelectedPres">+ Add selected to presentation</button>
+          <button role="menuitem" data-act="duplicate">&#10697; Duplicate selected</button>
+          <div class="menu-sep"></div>
+          <div class="menu-label">Export</div>
+          <button role="menuitem" data-act="exportData" data-export="shots|csv">Storyboards &mdash; CSV</button>
+          <button role="menuitem" data-act="exportData" data-export="shotlist|csv">Shotlist &mdash; CSV</button>
+          <button role="menuitem" data-act="exportData" data-export="shots|json">Storyboards &mdash; JSON</button>
+          <button role="menuitem" data-act="exportData" data-export="shotlist|json">Shotlist &mdash; JSON</button>
+          <button role="menuitem" data-act="exportData" data-export="all|json">Full project &mdash; JSON</button>
+          <div class="menu-sep"></div>
+          <button role="menuitem" data-act="refresh">&#8635; Reload from disk</button>
+        </div>
+      </div>
       <span class="spacer"></span>
+      <span class="sel-label" title="Used by Generate and new storyboards unless a render says otherwise">Default</span>
+      <select id="qualitySel" class="select" title="Default quality (saved to the project)" aria-label="Default quality"></select>
+      <select id="modelSel" class="select" title="Default image model (saved to the project)" aria-label="Default image model"></select>
       <span class="count" id="count"></span>
-      <button class="btn btn-ghost" data-act="refresh" title="Reload from disk">&#8635; Refresh</button>
     </div>
     <div class="grid-wrap" id="gridWrap">
       <table><thead id="thead"></thead><tbody id="grid"></tbody></table>
@@ -677,12 +694,13 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
         <div class="viewer-actions" id="viewerActions" style="display:none">
           <button id="genBtn" class="btn btn-accent" data-act="gen" title="Generate (g)">&#9889; Generate</button>
           <button id="regenBtn" class="btn btn-accent" data-act="gen" title="Regenerate (g)">&#128260; Regenerate</button>
+          <span class="sel-label" title="Applies only when you press Regenerate here">This render</span>
           <select id="genQualitySel" class="select" title="Quality for this generation only" aria-label="Quality for this generation"></select>
           <select id="genModelSel" class="select" title="Image model for this generation only" aria-label="Image model for this generation"></select>
           <span class="count" id="genCost" title="Estimated cost per generation"></span>
           <button id="editBtn" class="btn" data-act="editImg" title="Edit image (e)">&#9998; Edit image</button>
           <button class="btn" data-act="addToPres" title="Add this storyboard to a presentation">+ Presentation</button>
-          <button class="btn" data-act="openSetupsFromViewer" title="Have AI propose more camera setups for this storyboard's scene">&#10022; Setups</button>
+          <button class="btn" data-act="openSetupsFromViewer" title="Have AI propose more camera setups for this storyboard's scene">&#10022; Suggest setups</button>
           <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
           <button class="btn btn-danger" data-act="archiveShot">Archive</button>
         </div>
@@ -2013,7 +2031,7 @@ async function fetchProjects(){
   S.models = d.models || [];
   const qs = $('qualitySel'); qs.innerHTML = '';
   S.qualities.forEach(q => {
-    const o = document.createElement('option'); o.value = q; o.textContent = 'Quality: ' + q; qs.appendChild(o);
+    const o = document.createElement('option'); o.value = q; o.textContent = q + (qualityCost(q) ? ' · ' + qualityCost(q) : ''); qs.appendChild(o);
   });
   qs.value = S.settings.quality || 'medium';
   const ms = $('modelSel'); ms.innerHTML = '';
@@ -2041,7 +2059,7 @@ async function fetchCanon(){
 function qualityCost(q){ return S.costs[q] || ''; }
 function fillQualitySelects(){
   const def = S.settings.quality || 'medium';
-  const defOpt = '<option value="">(Project default — ' + esc(def) +
+  const defOpt = '<option value="">Default — ' + esc(def) +
     (qualityCost(def) ? ' ' + esc(qualityCost(def)) : '') + ')</option>';
   const opts = defOpt + S.qualities.map(q =>
     '<option value="' + escA(q) + '">' + esc(q) +
@@ -5571,6 +5589,8 @@ const ACTIONS = {
   },
   createProject,
   genAll: openGenerate,
+  toggleDataMenu: () => setDataMenu($('dataMenu').hidden),
+  exportData: el => runExport(el.getAttribute('data-export')),
   openFill,
   runFill,
   addFill,
@@ -5801,11 +5821,14 @@ $('heroGenCount').addEventListener('input', updateHeroGenCost);
 $('refVarQuality').addEventListener('change', updateRefVarCost);
 $('refVarCount').addEventListener('input', updateRefVarCost);
 $('descGenAllQuality').addEventListener('change', updateDescGenAllCost);
-async function onExportChange(e){
+function onExportChange(e){   // Shotlist tab's Export select
   const v = e.target.value;
+  e.target.value = '';
+  runExport(v);
+}
+async function runExport(v){
   if (!v) return;
   const parts = v.split('|');
-  e.target.value = '';
   // fetch + blob download instead of navigating window.location — an error or a
   // non-attachment response there would replace the whole SPA.
   const building = toast('Export started — building download…', {timeout: 60000});
@@ -5828,7 +5851,26 @@ async function onExportChange(e){
     toast(err.message, {error: true});
   }
 }
-$('exportSel').addEventListener('change', onExportChange);
+/* Script & data menu */
+function setDataMenu(open){
+  $('dataMenu').hidden = !open;
+  $('dataMenuBtn').setAttribute('aria-expanded', String(open));
+  if (open){
+    // Open towards whichever side has room (the button wraps on narrow screens).
+    const m = $('dataMenu');
+    m.style.left = ''; m.style.right = '';
+    const r = m.getBoundingClientRect();
+    if (r.left < 8){ m.style.right = 'auto'; m.style.left = '0'; }
+    const first = m.querySelector('button'); if (first) first.focus();
+  }
+}
+document.addEventListener('click', e => {
+  if (!$('dataMenu').hidden && !e.target.closest('.menu-wrap')) setDataMenu(false);
+  else if (e.target.closest('#dataMenu [data-act]')) setDataMenu(false);
+}, true);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('dataMenu').hidden){ setDataMenu(false); $('dataMenuBtn').focus(); }
+});
 $('slExportSel').addEventListener('change', onExportChange);
 
 /* ============ Keyboard ============ */
