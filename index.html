@@ -190,6 +190,30 @@ td.sl-sel .btn:hover{color:var(--red)}
 .pres-pick{display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;margin-bottom:var(--s2)}
 .pres-pick .count{color:var(--text-faint)}
 .pres-modal-list{max-height:300px;overflow:auto;margin-bottom:var(--s3)}
+.sp-current{font-size:12px;color:var(--text-dim);margin-bottom:var(--s3);line-height:1.5}
+.sp-current b{color:var(--text)}
+.sp-preview{font-size:12px;line-height:1.5;margin-top:var(--s3);display:flex;flex-direction:column;gap:var(--s2)}
+.sp-preview:empty{display:none}
+.sp-preview .sp-row{display:flex;gap:var(--s2);align-items:baseline}
+.sp-preview .sp-row b{min-width:9.5em;color:var(--text-dim);font-weight:600}
+.sp-preview .sp-ids{font-family:var(--mono);font-size:11px;color:var(--text-dim);word-break:break-word}
+.sp-preview .sp-warn{color:var(--red);border:1px solid var(--red);border-radius:var(--r1);padding:var(--s2)}
+.sp-preview .sp-note{color:var(--text-faint)}
+#setupsModal .modal-inner{max-width:760px}
+.setup-scene{display:flex;gap:var(--s2)}
+.setup-scene input{flex:1}
+.setup-scene .btn{flex:0 0 auto}
+.setup-reason{font-size:12px;color:var(--text-dim);margin:var(--s2) 0 var(--s3)}
+.setup-reason:empty{display:none}
+.setup-list{display:flex;flex-direction:column;gap:var(--s2)}
+.setup-item{border:1px solid var(--border);border-radius:var(--r2);padding:var(--s2) var(--s3);background:var(--surface-2)}
+.setup-item.off{opacity:.5}
+.setup-item .setup-head{display:flex;align-items:center;gap:var(--s2);font-size:12px;font-weight:600;margin-bottom:var(--s2)}
+.modal-inner .setup-item .setup-head input[type=checkbox]{width:auto;accent-color:var(--accent);margin:0}
+.setup-item .setup-head .beat{font-weight:400;color:var(--text-dim);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.modal-inner .setup-item .setup-lens{width:90px;padding:2px 6px;font-size:12px}
+.modal-inner .setup-item textarea{min-height:56px;font-size:12px}
+.setups-foot-note{flex:1;font-size:11px;color:var(--text-faint);align-self:center}
 @media(max-width:700px){
   .pres-layout{flex-direction:column}
   .pres-list{width:auto;max-height:30vh;border-right:0;border-bottom:1px solid var(--border)}
@@ -569,6 +593,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       <button class="btn btn-accent" data-act="genAll" id="genAllBtn">⚡ Generate All</button>
       <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
       <button class="btn" data-act="syncShotlist" title="Create shotlist rows for storyboards that have none">&#8645; Sync to Shotlist</button>
+      <button class="btn" data-act="openScreenplay" title="Import or update the screenplay draft (.fdx from Fade In / Final Draft, or .fountain)">&#128220; Screenplay</button>
       <button class="btn" data-act="addSelectedPres" title="Add the selected storyboards to a presentation">+ Add to presentation</button>
       <select id="exportSel" class="select" title="Export data">
         <option value="">Export&hellip;</option>
@@ -610,6 +635,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
           <span class="count" id="genCost" title="Estimated cost per generation"></span>
           <button id="editBtn" class="btn" data-act="editImg" title="Edit image (e)">&#9998; Edit image</button>
           <button class="btn" data-act="addToPres" title="Add this storyboard to a presentation">+ Presentation</button>
+          <button class="btn" data-act="openSetupsFromViewer" title="Have AI propose more camera setups for this storyboard's scene">&#10022; Setups</button>
           <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
           <select id="statusSelect" class="select" title="Set status (a to approve)">
             <option value="">Set status&hellip;</option>
@@ -846,6 +872,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
   <input id="newScene" placeholder="e.g. 42" list="canonSceneList">
   <datalist id="canonSceneList"></datalist>
   <div class="hint" id="newSceneHint">Location, characters and fountain text auto-fill from the scene when known.</div>
+  <button class="btn" data-act="openSetupsFromCreate" style="margin-top:var(--s2)" title="Have AI propose camera setups for this scene — you pick which to add">&#10022; Suggest setups for this scene</button>
 </div>
 <div class="field"><label for="newFile">Output file</label>
   <input id="newFile" class="mono" readonly tabindex="-1">
@@ -1084,6 +1111,43 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 <div class="modal-foot">
   <button class="btn" data-act="close" data-modal="projectModal">Cancel</button>
   <button class="btn btn-accent" data-act="createProject">Create &amp; switch</button>
+</div>
+</div>
+</div>
+
+<div class="modal" id="screenplayModal">
+<div class="modal-inner">
+<h3>Screenplay</h3>
+<div class="sp-current" id="spCurrent"></div>
+<div class="field"><label for="spFile">Import a new draft</label>
+  <input type="file" id="spFile" accept=".fdx,.fountain">
+  <div class="hint">From Fade In: File &rsaquo; Export &rsaquo; Final Draft (.fdx), with scene numbers on. Fountain (.fountain) also works.</div>
+  <div class="err" id="spErr"></div>
+</div>
+<div class="sp-preview" id="spPreview"></div>
+<div class="field" id="spRefreshField" style="display:none;margin-top:var(--s3)"><label style="display:flex;align-items:center;gap:var(--s2);cursor:pointer;text-transform:none;letter-spacing:0;font-size:12px;color:var(--text)">
+  <input type="checkbox" id="spRefresh" style="width:auto" checked> Refresh scene text on existing storyboards and shotlist rows
+</label></div>
+<div class="modal-foot">
+  <button class="btn" data-act="close" data-modal="screenplayModal">Cancel</button>
+  <button class="btn btn-accent" data-act="importScreenplay" id="spImportBtn" disabled>Import draft</button>
+</div>
+</div>
+</div>
+
+<div class="modal" id="setupsModal">
+<div class="modal-inner">
+<h3>Suggest setups</h3>
+<div class="field"><label for="setupScene">Scene</label>
+  <div class="setup-scene"><input id="setupScene" placeholder="e.g. 42" list="canonSceneList"><button class="btn btn-accent" data-act="runSetups" id="setupRunBtn">Suggest</button></div>
+  <div class="hint" id="setupHeading">AI reads the scene and its existing storyboards, and proposes only the setups the scene needs.</div>
+</div>
+<div class="setup-reason" id="setupReason"></div>
+<div class="setup-list" id="setupList"></div>
+<div class="modal-foot">
+  <span class="setups-foot-note">Added as pending storyboards. Nothing is rendered until you generate.</span>
+  <button class="btn" data-act="close" data-modal="setupsModal">Cancel</button>
+  <button class="btn btn-accent" data-act="addSetups" id="setupAddBtn" disabled>Add selected</button>
 </div>
 </div>
 </div>
@@ -4846,6 +4910,184 @@ $('presItems').addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.closest('.pres-caption')){ e.preventDefault(); e.target.blur(); }
 });
 
+/* ============ Screenplay drafts ============ */
+// The chosen file stays here between preview and import so the import
+// sends exactly what was previewed.
+S.screenplayUpload = null;
+function idList(ids, max){
+  const shown = ids.slice(0, max || 30).join(', ');
+  return shown + (ids.length > (max || 30) ? ' and ' + (ids.length - (max || 30)) + ' more' : '');
+}
+async function openScreenplay(){
+  S.screenplayUpload = null;
+  $('spFile').value = '';
+  $('spPreview').innerHTML = '';
+  $('spErr').classList.remove('on');
+  $('spRefreshField').style.display = 'none';
+  $('spImportBtn').disabled = true;
+  $('spCurrent').textContent = 'Loading…';
+  openModal('screenplayModal');
+  try {
+    const d = await api('api/screenplay');
+    const c = d.current;
+    $('spCurrent').innerHTML = c
+      ? 'Current draft: <b>' + esc(c.source) + '</b> · ' + plural(c.scene_count, 'scene') +
+        ' · imported ' + esc(new Date(c.imported).toLocaleString()) +
+        (c.history.length > 1 ? ' · ' + plural(c.history.length, 'draft') + ' imported so far' : '')
+      : 'No screenplay imported yet — scene text and auto-fill come from the built-in draft.';
+  } catch (e){ $('spCurrent').textContent = e.message; }
+}
+function renderScreenplayPreview(p){
+  const rows = [];
+  const row = (label, value) => rows.push('<div class="sp-row"><b>' + esc(label) + '</b><span>' + value + '</span></div>');
+  if (p.auto_numbered)
+    rows.push('<div class="sp-warn">This file has no scene numbers, so its scenes are numbered 1–' + p.scene_count +
+      ' in order and won\'t line up with your board. In Fade In turn on scene numbering, export again, and re-select the file.</div>');
+  if (p.duplicate_numbers.length)
+    rows.push('<div class="sp-warn">Scene numbers used twice: ' + esc(idList(p.duplicate_numbers)) + '. Only the first of each is kept.</div>');
+  row('Scenes', p.scene_count + (p.merged_headings ? ' <span class="sp-note">(' + plural(p.merged_headings, 'unnumbered heading') + ' kept inside the scene before)</span>' : ''));
+  row('Changed', p.changed.length ? p.changed.length + ' <span class="sp-ids">' + esc(idList(p.changed)) + '</span>' : 'none');
+  row('New', p.added.length ? p.added.length + ' <span class="sp-ids">' + esc(idList(p.added)) + '</span>' : 'none');
+  row('Not in this draft', p.removed.length ? p.removed.length + ' <span class="sp-ids">' + esc(idList(p.removed)) + '</span>' : 'none');
+  row('Unchanged', String(p.unchanged));
+  const orphan = Object.entries(p.shots_in_removed_scenes || {});
+  rows.push('<div class="sp-note">Refreshing updates scene text on ' + plural(p.shots_refreshed, 'storyboard') +
+    ' and ' + plural(p.shotlist_rows_refreshed, 'shotlist row') +
+    '. Locations follow the draft unless you edited them. Images, prompts and versions are not touched.' +
+    (orphan.length ? ' ' + plural(orphan.reduce((n, [, c]) => n + c, 0), 'storyboard') + ' in scenes missing from this draft (' +
+      esc(idList(orphan.map(([sc]) => sc), 12)) + ') keep their current text.' : '') + '</div>');
+  $('spPreview').innerHTML = rows.join('');
+}
+$('spFile').addEventListener('change', async () => {
+  const file = $('spFile').files[0];
+  S.screenplayUpload = null;
+  $('spImportBtn').disabled = true;
+  $('spPreview').innerHTML = '';
+  $('spErr').classList.remove('on');
+  $('spRefreshField').style.display = 'none';
+  if (!file) return;
+  try {
+    const content = await file.text();
+    const upload = {filename: file.name, content};
+    $('spPreview').innerHTML = '<div class="sp-note">Reading ' + esc(file.name) + '…</div>';
+    const p = await api('api/screenplay/preview', upload);
+    S.screenplayUpload = upload;
+    renderScreenplayPreview(p);
+    $('spRefreshField').style.display = '';
+    $('spImportBtn').disabled = false;
+  } catch (e){
+    $('spPreview').innerHTML = '';
+    $('spErr').textContent = e.message;
+    $('spErr').classList.add('on');
+  }
+});
+async function importScreenplay(){
+  const upload = S.screenplayUpload;
+  if (!upload) return;
+  $('spImportBtn').disabled = true;
+  const endJob = startJob('Importing screenplay');
+  try {
+    const d = await api('api/screenplay/import', Object.assign({refresh: $('spRefresh').checked}, upload));
+    endJob();
+    closeModal('screenplayModal');
+    const sh = d.shots || {};
+    toast('Imported ' + plural(d.scene_count, 'scene') +
+      (sh.text || sh.location || d.shotlist_rows
+        ? ' · refreshed ' + plural(sh.text || 0, 'storyboard') + ', ' + plural(d.shotlist_rows || 0, 'shotlist row') : '') +
+      (sh.location_kept ? ' · kept ' + plural(sh.location_kept, 'edited location') : ''));
+    await Promise.all([refreshData(), fetchCanon()]);
+  } catch (e){
+    endJob();
+    $('spImportBtn').disabled = false;
+    toast(e.message, {error: true});
+  }
+}
+
+/* ============ Automatic setups ============ */
+function openSetups(scene){
+  $('setupScene').value = scene || '';
+  $('setupReason').textContent = '';
+  $('setupList').innerHTML = '';
+  $('setupAddBtn').disabled = true;
+  $('setupAddBtn').textContent = 'Add selected';
+  updateSetupHeading();
+  openModal('setupsModal');
+  if (scene) runSetups();
+  else $('setupScene').focus();
+}
+function updateSetupHeading(){
+  const sc = $('setupScene').value.trim().toUpperCase();
+  const known = S.canonScenes.find(x => String(x.id).toUpperCase() === sc);
+  $('setupHeading').textContent = known ? sc + ' — ' + known.label
+    : 'AI reads the scene and its existing storyboards, and proposes only the setups the scene needs.';
+}
+$('setupScene').addEventListener('input', updateSetupHeading);
+$('setupScene').addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); runSetups(); } });
+function updateSetupCount(){
+  const n = $('setupList').querySelectorAll('.setup-item input[type=checkbox]:checked').length;
+  $('setupAddBtn').disabled = !n;
+  $('setupAddBtn').textContent = n ? 'Add ' + plural(n, 'storyboard') : 'Add selected';
+  $('setupList').querySelectorAll('.setup-item').forEach(el =>
+    el.classList.toggle('off', !el.querySelector('input[type=checkbox]').checked));
+}
+$('setupList').addEventListener('change', e => { if (e.target.type === 'checkbox') updateSetupCount(); });
+async function runSetups(){
+  const scene = $('setupScene').value.trim();
+  if (!scene) return toast('Pick a scene first', {error: true});
+  $('setupRunBtn').disabled = true;
+  $('setupList').innerHTML = '';
+  $('setupReason').textContent = 'Reading scene ' + scene + '…';
+  updateSetupCount();
+  const endJob = startJob('Suggesting setups for scene ' + scene);
+  try {
+    const d = await api('api/screenplay/setups', {scene});
+    endJob();
+    S.setupScene = d.scene;
+    $('setupReason').textContent = (d.reason || '') +
+      (d.existing ? ' (' + plural(d.existing, 'existing storyboard') + ' taken into account.)' : '');
+    $('setupList').innerHTML = d.setups.length ? d.setups.map((x, i) =>
+      '<div class="setup-item" data-i="' + i + '">' +
+        '<div class="setup-head"><input type="checkbox" checked aria-label="Include this setup">' +
+        '<span>' + esc([x.framing, x.characters.join(', ')].filter(Boolean).join(' · ') || 'Setup ' + (i + 1)) + '</span>' +
+        '<span class="beat">' + esc(x.beat || '') + '</span>' +
+        '<input class="setup-lens" value="' + escA(x.lens || '') + '" placeholder="lens" aria-label="Lens"></div>' +
+        '<textarea aria-label="Instructions">' + esc(x.instructions) + '</textarea>' +
+        '<input type="hidden" class="setup-chars" value="' + escA(x.characters.join('|')) + '">' +
+      '</div>').join('')
+      : '<div class="empty-state">No new setups suggested for this scene.</div>';
+    updateSetupCount();
+  } catch (e){
+    endJob();
+    $('setupReason').textContent = '';
+    toast(e.message, {error: true});
+  } finally {
+    $('setupRunBtn').disabled = false;
+  }
+}
+async function addSetups(){
+  const items = [...$('setupList').querySelectorAll('.setup-item')]
+    .filter(el => el.querySelector('input[type=checkbox]').checked)
+    .map(el => ({
+      instructions: el.querySelector('textarea').value.trim(),
+      lens: el.querySelector('.setup-lens').value.trim(),
+      characters: el.querySelector('.setup-chars').value.split('|').filter(Boolean),
+    }));
+  if (items.some(x => !x.instructions)) return toast('Every selected setup needs instructions', {error: true});
+  if (!items.length) return;
+  $('setupAddBtn').disabled = true;
+  try {
+    const d = await api('api/screenplay/setups/create', {scene: S.setupScene, setups: items});
+    closeModal('setupsModal');
+    toast('Added ' + plural(d.created.length, 'storyboard') + ' to scene ' + S.setupScene + ' — pending, not rendered');
+    await refreshData();
+    const key = keyForCreatedFile(d.created[0]);
+    if (key) selectShot(key);
+  } catch (e){
+    $('setupAddBtn').disabled = false;
+    toast(e.message, {error: true});
+  }
+}
+
 /* ============ Global action delegation (no inline onclick) ============ */
 const ACTIONS = {
   help: () => openModal('helpModal'),
@@ -5040,6 +5282,15 @@ const ACTIONS = {
       a.download = (d.pdf || '').split('/').pop() || 'presentation.pdf';
       document.body.appendChild(a); a.click(); a.remove();
     } catch (e) { endJob(); toast(e.message, {error: true}); }
+  },
+  openScreenplay,
+  importScreenplay,
+  runSetups,
+  addSetups,
+  openSetupsFromCreate: () => { const sc = $('newScene').value.trim(); closeModal('createModal'); openSetups(sc); },
+  openSetupsFromViewer: () => {
+    const found = S.selectedKey && shotByKey(S.selectedKey);
+    openSetups(found ? (found.shot.scene_number || '') : '');
   },
   addSelectedPres: () => openPresentationPicker(presentationFilesFromSelection()),
   addToPres: () => {
