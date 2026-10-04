@@ -150,6 +150,15 @@ td.sl-sel .btn:hover{color:var(--red)}
 
 /* ============ Viewer ============ */
 .viewer{flex-shrink:0;border-top:2px solid var(--border-strong);background:var(--surface);display:flex;gap:var(--s4);padding:var(--s3) var(--s4);overflow:hidden;max-height:46vh}
+/* Divider between the storyboard list and the preview: drag to give the list
+   more room, or hide the preview entirely. Saved per device. */
+.split-bar{flex-shrink:0;height:14px;display:flex;align-items:center;justify-content:center;position:relative;cursor:row-resize;background:var(--surface);border-top:1px solid var(--border-strong);touch-action:none;user-select:none}
+.split-bar .split-grip{width:44px;height:4px;border-radius:2px;background:var(--border-strong)}
+.split-bar:hover .split-grip,.split-bar.dragging .split-grip{background:var(--accent)}
+.split-bar .split-toggle{position:absolute;right:var(--s3);top:50%;transform:translateY(-50%);font-size:11px;padding:0 8px;height:18px;line-height:16px;cursor:pointer}
+.viewer.collapsed{display:none}
+.viewer.sized{max-height:none}
+@media (hover: none){.split-bar{height:22px}}
 .viewer-left{flex-shrink:0;width:48%;min-width:280px;display:flex;flex-direction:column;gap:var(--s2);overflow:hidden}
 .viewer-frame{position:relative;cursor:zoom-in}
 .viewer-frame img{width:100%;height:auto;max-height:32vh;object-fit:contain;border-radius:var(--r1);border:1px solid var(--border);display:block;background:#000}
@@ -548,6 +557,9 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
   .grid-wrap,.cards,.board-wrap,.consistency-wrap,.gen-wrap,.pres-items{
     overflow:visible;min-height:0;flex:0 0 auto}
   .viewer{flex-direction:column;max-height:34vh;overflow-y:auto}
+  .split-bar{display:none}
+  .viewer.collapsed{display:flex}
+  .viewer.sized{height:auto!important;max-height:34vh}
   .viewer-left{width:100%;min-width:0}
   .viewer-frame img{max-height:24vh}
   .grid-wrap td{max-width:160px}
@@ -633,6 +645,10 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       <div class="empty-state" id="boardEmpty" style="display:none"></div>
     </div>
     <div class="batch-bar" id="batchBar" style="display:none"></div>
+    <div class="split-bar" id="splitBar" role="separator" aria-orientation="horizontal" aria-controls="viewer" title="Drag to resize the list and preview · double-click to hide or show the preview">
+      <span class="split-grip"></span>
+      <button class="btn split-toggle" id="splitToggle" type="button" aria-controls="viewer">Hide preview</button>
+    </div>
     <div class="viewer" id="viewer">
       <div class="viewer-left">
         <div class="viewer-frame" id="viewerFrame" title="Click for full size">
@@ -2778,6 +2794,54 @@ async function commitReorder(fromKey, toKey){
 function clearDropMarks(){
   document.querySelectorAll('#grid tr').forEach(tr => tr.classList.remove('dragging', 'drop-target'));
 }
+
+/* List / preview divider */
+(function(){
+  const bar = $('splitBar'), viewer = $('viewer'), toggle = $('splitToggle');
+  const store = {
+    get: k => { try { return localStorage.getItem(k); } catch (_) { return null; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} },
+  };
+  function setHidden(hidden){
+    viewer.classList.toggle('collapsed', hidden);
+    toggle.textContent = hidden ? 'Show preview' : 'Hide preview';
+    toggle.setAttribute('aria-expanded', String(!hidden));
+    store.set('sd.previewHidden', hidden ? '1' : '');
+  }
+  function setHeight(px){
+    const col = viewer.parentElement.getBoundingClientRect();
+    const max = Math.max(160, col.height - 160);   // always leave the list room
+    const h = Math.round(Math.min(max, Math.max(120, px)));
+    viewer.style.height = h + 'px';
+    viewer.classList.add('sized');
+    return h;
+  }
+  const saved = parseInt(store.get('sd.previewHeight'), 10);
+  if (saved) setHeight(saved);
+  setHidden(store.get('sd.previewHidden') === '1');
+  toggle.addEventListener('click', e => { e.stopPropagation(); setHidden(!viewer.classList.contains('collapsed')); });
+  bar.addEventListener('dblclick', e => { if (e.target !== toggle) setHidden(!viewer.classList.contains('collapsed')); });
+  let drag = null;
+  bar.addEventListener('pointerdown', e => {
+    if (e.target === toggle || e.button > 0) return;
+    e.preventDefault();
+    if (viewer.classList.contains('collapsed')) setHidden(false);
+    drag = {y: e.clientY, h: viewer.getBoundingClientRect().height};
+    bar.classList.add('dragging');
+    bar.setPointerCapture(e.pointerId);
+  });
+  bar.addEventListener('pointermove', e => {
+    if (drag) setHeight(drag.h + (drag.y - e.clientY));
+  });
+  const end = () => {
+    if (!drag) return;
+    drag = null;
+    bar.classList.remove('dragging');
+    store.set('sd.previewHeight', String(Math.round(viewer.getBoundingClientRect().height)));
+  };
+  bar.addEventListener('pointerup', end);
+  bar.addEventListener('pointercancel', end);
+})();
 
 /* Mouse: native drag, started only from an enabled grip */
 let dragKey = null;
