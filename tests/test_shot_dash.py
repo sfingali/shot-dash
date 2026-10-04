@@ -2866,3 +2866,219 @@ def test_font_for_text_falls_back_for_missing_glyphs(monkeypatch):
     assert shot_dash._font_for_text("Plain Latin, Кириллица", base, cache) is base
     alt = shot_dash._font_for_text("日本語", base, cache)
     assert alt is not base and alt.path in candidates
+
+
+# -- Screenplay import ---------------------------------------------------------
+
+SAMPLE_FDX = """<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<FinalDraft DocumentType="Script" Template="No" Version="5">
+  <Content>
+    <Paragraph Type="Scene Heading" Number="11">
+      <SceneProperties Length="3/8" Page="4"><Summary><Paragraph><Text>Ben wakes.</Text></Paragraph></Summary></SceneProperties>
+      <Text>INT. MOTEL ROOM -- DAY</Text>
+    </Paragraph>
+    <Paragraph Type="Action"><Text>BEN wakes. </Text><Text Style="Bold">Hungover.</Text></Paragraph>
+    <Paragraph Type="Character"><Text>BEN (V.O.)</Text></Paragraph>
+    <Paragraph Type="Parenthetical"><Text>quietly</Text></Paragraph>
+    <Paragraph Type="Dialogue"><Text>Where's Jack?</Text></Paragraph>
+    <Paragraph Type="Scene Heading"><Text>INT. BATHROOM</Text></Paragraph>
+    <Paragraph Type="Action"><Text>Empty.</Text></Paragraph>
+    <Paragraph Type="Character"><Text>MARIE (CONT'D)</Text></Paragraph>
+    <Paragraph Type="Dialogue"><Text>Gone.</Text></Paragraph>
+    <Paragraph Type="Scene Heading" Number="12A">
+      <SceneProperties Length="1/8"/>
+      <Text>EXT. MOTEL - NIGHT</Text>
+    </Paragraph>
+    <Paragraph>
+      <DualDialogue>
+        <Paragraph Type="Character"><Text>BEN</Text></Paragraph>
+        <Paragraph Type="Dialogue"><Text>Jack!</Text></Paragraph>
+        <Paragraph Type="Character"><Text>MARIE</Text></Paragraph>
+        <Paragraph Type="Dialogue"><Text>Jack!</Text></Paragraph>
+      </DualDialogue>
+    </Paragraph>
+  </Content>
+</FinalDraft>
+"""
+
+SAMPLE_FOUNTAIN = """Title: The Waif
+
+INT. MOTEL ROOM - DAY #11#
+
+Ben wakes. Hungover.
+
+BEN (V.O.)
+(quietly)
+Where's Jack?
+
+.INT. BATHROOM
+
+Empty.
+
+EXT. MOTEL - NIGHT #12A#
+
+MARIE
+Jack!
+"""
+
+
+def test_parse_fdx_screenplay_numbers_text_and_characters():
+    scenes = shot_dash.parse_screenplay_file("draft.fdx", SAMPLE_FDX)
+    assert [s["number"] for s in scenes] == ["11", "12A"]
+    first, second = scenes
+    assert first["slugline"] == "INT. MOTEL ROOM -- DAY"
+    assert (first["ie"], first["location"], first["time"]) == ("INT", "MOTEL ROOM", "Day")
+    assert first["page_eighths"] == 3 + 1  # the folded-in heading's estimate adds on
+    assert first["synopsis"] == "Ben wakes."
+    assert first["characters"] == ["BEN", "MARIE"]
+    assert first["merged_headings"] == ["INT. BATHROOM"]
+    assert first["text"].startswith("BEN wakes. Hungover.\n\nBEN (V.O.)\n(quietly)\nWhere's Jack?")
+    assert "INT. BATHROOM\n\nEmpty." in first["text"]
+    assert second["characters"] == ["BEN", "MARIE"]  # dual dialogue
+    assert second["page_eighths"] == 1
+
+
+def test_parse_fountain_screenplay_matches_fdx():
+    scenes = shot_dash.parse_screenplay_file("draft.fountain", SAMPLE_FOUNTAIN)
+    assert [s["number"] for s in scenes] == ["11", "12A"]
+    assert scenes[0]["characters"] == ["BEN"]
+    assert scenes[0]["merged_headings"] == ["INT. BATHROOM"]
+    assert scenes[1]["characters"] == ["MARIE"]
+    assert scenes[1]["slugline"] == "EXT. MOTEL - NIGHT"
+
+
+def test_unnumbered_script_is_numbered_in_order():
+    text = "INT. A - DAY\n\nOne.\n\nEXT. B - NIGHT\n\nTwo.\n"
+    scenes = shot_dash.parse_screenplay_file("x.fountain", text)
+    assert [(s["number"], s["number_source"]) for s in scenes] == [("1", "auto"), ("2", "auto")]
+
+
+@pytest.mark.parametrize("filename,content,message", [
+    ("x.pdf", "whatever", "Upload a Final Draft"),
+    ("x.fdx", "<FinalDraft><Content/></FinalDraft>", "No scenes found"),
+    ("x.fdx", "<html/>", "Not a Final Draft"),
+    ("x.fdx", "not xml", "Not a valid Final Draft"),
+    ("x.fdx", '<!DOCTYPE x [<!ENTITY a "b">]><FinalDraft/>', "DOCTYPE"),
+])
+def test_screenplay_file_errors(filename, content, message):
+    with pytest.raises(shot_dash.ApiError, match=message) as exc:
+        shot_dash.parse_screenplay_file(filename, content)
+    assert exc.value.status == 400
+
+
+@pytest.fixture
+def screenplay_project(presentations_project, tmp_path):
+    handler, _ = presentations_project
+    rows = []
+    for sc, sn, loc, of in [("11", "1", "INT. MOTEL ROOM - DAY", "a.png"),
+                            ("11", "2", "Motel Room (custom)", "b.png"),
+                            ("99", "1", "", "c.png")]:
+        row = {c: "" for c in shot_dash.CSV_COLUMNS}
+        row.update(scene_number=sc, shot_number=sn, location=loc, output_file=of,
+                   fountain_text="old text", prompt="keep me", status="approved")
+        rows.append(row)
+    shot_dash.write_csv(rows, shot_dash.CSV_COLUMNS)
+    sl = {c: "" for c in shot_dash.SHOTLIST_COLUMNS}
+    sl.update({"Order": "1", "Scene": "11", "Fountain Excerpt": "old"})
+    shot_dash.write_shotlist([sl])
+    monkey_old = {"11": {"slugline": "INT. MOTEL ROOM - DAY", "text": "old text"},
+                  "99": {"slugline": "INT. GONE - DAY", "text": "gone"}}
+    return handler, tmp_path / "first", monkey_old
+
+
+def test_screenplay_preview_reports_changes_without_writing(screenplay_project, monkeypatch):
+    handler, project, old = screenplay_project
+    monkeypatch.setattr(shot_dash, "current_scene_map", lambda: old)
+    before = (project / "shots.csv").read_bytes()
+    result = shot_dash.Handler.POST_ROUTES["/api/screenplay/preview"](
+        handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
+    assert result["scene_count"] == 2
+    assert result["added"] == ["12A"] and result["removed"] == ["99"]
+    assert result["changed"] == ["11"]
+    assert result["merged_headings"] == 1
+    assert result["shots_refreshed"] == 2
+    assert result["shots_in_removed_scenes"] == {"99": 1}
+    assert result["shotlist_rows_refreshed"] == 1
+    assert (project / "shots.csv").read_bytes() == before
+    assert not (project / "screenplay").exists()
+
+
+def test_screenplay_import_refreshes_board_and_becomes_canon(screenplay_project):
+    handler, project, _ = screenplay_project
+    result = shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
+        handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
+    assert result["scene_count"] == 2
+    assert result["shots"] == {"text": 2, "location": 1, "location_kept": 1}
+    assert result["shotlist_rows"] == 1
+
+    rows, _ = shot_dash.read_csv()
+    by_file = {r["output_file"]: r for r in rows}
+    assert by_file["a.png"]["fountain_text"].startswith("BEN wakes. Hungover.")
+    assert by_file["a.png"]["location"] == "INT. MOTEL ROOM -- DAY"       # followed the draft
+    assert by_file["b.png"]["location"] == "Motel Room (custom)"         # hand-edited: kept
+    assert by_file["c.png"]["fountain_text"] == "old text"               # scene not in draft
+    assert all(r["prompt"] == "keep me" and r["status"] == "approved" for r in rows)
+    excerpt = shot_dash.read_shotlist()[0]
+    assert excerpt["Fountain Excerpt"].startswith("BEN wakes.")
+    assert excerpt["Length(8ths)"] == "4"
+
+    # the draft is stored byte-for-byte and is now the canon
+    drafts = list((project / "screenplay" / "drafts").iterdir())
+    assert len(drafts) == 1 and drafts[0].read_text() == SAMPLE_FDX
+    assert [s["id"] for s in shot_dash.canon_scenes()] == ["11", "12A"]
+    assert shot_dash.canon_scene_text("12a").startswith("BEN\nJack!")
+    assert "EXT. MOTEL - NIGHT" in shot_dash.canon_sluglines()
+
+    handler.path = "/api/screenplay"
+    handler.do_GET()
+    assert handler.payload["current"]["scene_count"] == 2
+    assert handler.payload["current"]["source"] == "Waif.fdx"
+
+
+def test_second_draft_keeps_history_and_follows_previous_slugline(screenplay_project):
+    handler, project, _ = screenplay_project
+    route = shot_dash.Handler.POST_ROUTES["/api/screenplay/import"]
+    route(handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
+    rewrite = SAMPLE_FDX.replace("INT. MOTEL ROOM -- DAY", "INT. MOTEL ROOM -- NIGHT")
+    result = route(handler, {"filename": "Waif v2.fdx", "content": rewrite})
+    assert result["shots"]["location"] == 1
+    rows, _ = shot_dash.read_csv()
+    assert {r["output_file"]: r["location"] for r in rows}["a.png"] == "INT. MOTEL ROOM -- NIGHT"
+    sp = shot_dash.load_screenplay()
+    assert [h["source"] for h in sp["history"]] == ["Waif.fdx", "Waif v2.fdx"]
+    assert len(list((project / "screenplay" / "drafts").iterdir())) == 2
+
+
+def test_import_without_refresh_leaves_board_alone(screenplay_project):
+    handler, project, _ = screenplay_project
+    before = (project / "shots.csv").read_bytes()
+    result = shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
+        handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX, "refresh": False})
+    assert result["shots"] == {"text": 0, "location": 0, "location_kept": 0}
+    assert (project / "shots.csv").read_bytes() == before
+
+
+def test_autofill_uses_imported_screenplay(screenplay_project):
+    handler, _, _ = screenplay_project
+    shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
+        handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
+    shot = {"scene_number": "12a", "verbatim_instructions": "Marie calls out in the car park"}
+    shot_dash.autofill_shot(shot)
+    assert shot["location"] == "EXT. MOTEL - NIGHT"
+    assert shot["characters"] == "Marie"
+    assert shot["fountain_text"].startswith("BEN\nJack!")
+
+
+def test_screenplay_uploads_get_a_larger_body_limit(presentations_project):
+    handler, _ = presentations_project
+    handler.path = "/api/screenplay/import"
+    handler.headers = {"Content-Length": str(5 * 1024 * 1024)}
+    handler.rfile = io.BytesIO(b"{}")
+    try:
+        handler._read_body()
+    except shot_dash.ApiError as e:
+        assert e.status != 413
+    handler.headers = {"Content-Length": str(11 * 1024 * 1024)}
+    with pytest.raises(shot_dash.ApiError) as exc:
+        handler._read_body()
+    assert exc.value.status == 413
