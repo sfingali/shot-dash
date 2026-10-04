@@ -113,6 +113,16 @@ button{font:inherit;color:inherit}
 .grid-wrap tr.selected{background:var(--accent-dim)}
 .grid-wrap tr.selected td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
 .grid-wrap tr.dragging{opacity:.4}
+/* Reordering happens ONLY from the grip, so touch-scrolling and clicking a
+   row can never move it. touch-action:none stops the browser scrolling when
+   a finger lands on the grip itself. */
+.grid-wrap .dragcol{width:28px;padding:0 2px;text-align:center}
+.drag-handle{display:inline-flex;align-items:center;justify-content:center;width:24px;height:28px;color:var(--text-faint);cursor:grab;border-radius:var(--r1);font-size:15px;line-height:1;touch-action:none;user-select:none;-webkit-user-select:none}
+.drag-handle:hover{color:var(--text);background:var(--surface-3)}
+.drag-handle:active{cursor:grabbing}
+.drag-handle.off{opacity:.3;cursor:not-allowed}
+.drag-handle.off:hover{background:none;color:var(--text-faint)}
+@media (hover: none){.drag-handle{width:32px;height:36px}}
 .grid-wrap tr.drop-target td{border-top:2px solid var(--accent)}
 td.mono,.mono{font-family:var(--mono);font-size:11px}
 .empty-state{padding:48px var(--s5);text-align:center;color:var(--text-dim)}
@@ -2301,7 +2311,8 @@ function renderGrid(){
   S.displayedKeys = list.map(x => x.key);
   const active = S.shots.filter(s => s.status !== 'archived').length;
 
-  $('thead').innerHTML = '<tr><th style="width:44px"></th><th class="selcol"><input type="checkbox" class="selall" id="selAll" title="Select all" aria-label="Select all displayed storyboards"></th>' + SHOT_COLS.map(c =>
+  const canReorder = reorderAllowed();
+  $('thead').innerHTML = '<tr><th class="dragcol" title="' + escA(canReorder ? 'Drag ⠿ to change shot order' : REORDER_OFF_HINT) + '"></th><th style="width:44px"></th><th class="selcol"><input type="checkbox" class="selall" id="selAll" title="Select all" aria-label="Select all displayed storyboards"></th>' + SHOT_COLS.map(c =>
     '<th data-sort="' + c + '">' + (COL_LABELS[c] || c) +
     (S.sortCol === c ? (S.sortDir > 0 ? ' ▴' : ' ▾') : '') + '</th>').join('') + '</tr>';
 
@@ -2329,6 +2340,8 @@ function renderGrid(){
     const thumb = s._frame_url
       ? '<td style="width:44px;padding:1px 4px"><img src="' + s._frame_url + '" width="40" height="22" loading="lazy" style="display:block;object-fit:cover;border-radius:2px"></td>'
       : '<td style="width:44px"></td>';
+    const grip = '<td class="dragcol"><span class="drag-handle' + (canReorder ? '" draggable="true" title="Drag to change shot order"' : ' off" title="' + escA(REORDER_OFF_HINT) + '"') +
+      ' aria-label="Reorder storyboard">⠿</span></td>';
     const chk = '<td class="selcol"><input type="checkbox" class="rowchk" data-key="' + escA(key) + '"' +
       (S.selectedKeys.has(key) ? ' checked' : '') + ' aria-label="Select storyboard"></td>';
     const cells = SHOT_COLS.map(c => {
@@ -2343,8 +2356,8 @@ function renderGrid(){
       if (c === 'output_file') return '<td class="mono">' + esc(v) + (s._frame_url ? ' 📷' : '') + '</td>';
       return '<td>' + esc(v) + '</td>';
     }).join('');
-    return '<tr draggable="true" data-key="' + escA(key) + '"' +
-      (S.selectedKey === key ? ' class="selected"' : '') + '>' + thumb + chk + cells + '</tr>';
+    return '<tr data-key="' + escA(key) + '"' +
+      (S.selectedKey === key ? ' class="selected"' : '') + '>' + grip + thumb + chk + cells + '</tr>';
   }).join('');
   $('count').textContent = list.length === active ? active + ' storyboards' : list.length + ' of ' + active + ' storyboards';
   updateSelectAllCheckbox();
@@ -2722,117 +2735,157 @@ $('grid').addEventListener('click', e => {
   const tr = e.target.closest('tr[data-key]');
   if (tr) selectShot(tr.getAttribute('data-key'));
 });
+/* Reordering: only the ⠿ grip starts a move (mouse drag or touch), so
+   scrolling and clicking rows never change the shot order. Allowed only when
+   the table is in shot order (# ascending); otherwise the visible order is a
+   different sort and saving it would renumber every shot to match. Every
+   move can be undone from the toast. */
+const REORDER_OFF_HINT = 'Sort by # (click the # header) to reorder';
+function reorderAllowed(){ return S.sortCol === 'shot_number' && S.sortDir === 1; }
+function reorderPayload(keys){
+  // Keep rows that have no output_file: address them by row_index instead of
+  // dropping them, so a partial reorder doesn't silently renumber them to the end.
+  return keys.map(k => {
+    const p = payloadFor(k);
+    if (!p) return null;
+    return p.output_file !== undefined ? p.output_file : {row_index: p.row_index};
+  }).filter(Boolean);
+}
+async function commitReorder(fromKey, toKey){
+  if (!fromKey || !toKey || fromKey === toKey || !reorderAllowed()) return;
+  const before = S.displayedKeys.slice();
+  const order = before.slice();
+  const from = order.indexOf(fromKey), to = order.indexOf(toKey);
+  if (from < 0 || to < 0) return;
+  order.splice(to, 0, order.splice(from, 1)[0]);
+  const files = reorderPayload(order);
+  // Exact snapshot of every row's number: a full reorder renumbers all rows
+  // (archived ones too), so undo restores each one by CSV index.
+  const snapshot = S.shots.map((sh, i) => ({row_index: i, output_file: sh.output_file || '', shot_number: sh.shot_number || ''}));
+  // Filtered view → reorder only within the visible subset (rows keep the
+  // numbers the subset already owned); unfiltered → global renumbering.
+  const filtered = !!(($('search').value || '').trim() || $('statusFilter').value || $('sceneFilter').value);
+  const endpoint = filtered ? 'api/reorder' : 'api/reorder_all';
+  try {
+    await api(endpoint, {order: files});
+    await refreshData();
+    toast('Shot order saved', {actionLabel: 'Undo', onAction: async () => {
+      try { await api('api/shot_numbers', {items: snapshot}); await refreshData(); toast('Shot order restored'); }
+      catch (err){ toast(err.message, {error: true}); }
+    }});
+  } catch (err){ toast(err.message, {error: true}); }
+}
+function clearDropMarks(){
+  document.querySelectorAll('#grid tr').forEach(tr => tr.classList.remove('dragging', 'drop-target'));
+}
+
+/* Mouse: native drag, started only from an enabled grip */
 let dragKey = null;
 $('grid').addEventListener('dragstart', e => {
-  const tr = e.target.closest('tr[data-key]');
-  if (!tr) return;
+  const grip = e.target.closest && e.target.closest('.drag-handle:not(.off)');
+  const tr = grip && grip.closest('tr[data-key]');
+  if (!tr){ e.preventDefault(); return; }
   dragKey = tr.getAttribute('data-key');
   tr.classList.add('dragging');
   e.dataTransfer.setData('text/plain', '');
   e.dataTransfer.effectAllowed = 'move';
+  try { e.dataTransfer.setDragImage(tr, 16, 12); } catch (_) {}
 });
-$('grid').addEventListener('dragend', () => {
-  document.querySelectorAll('#grid tr').forEach(tr => tr.classList.remove('dragging','drop-target'));
-});
+$('grid').addEventListener('dragend', () => { dragKey = null; clearDropMarks(); });
 $('grid').addEventListener('dragover', e => {
+  if (!dragKey) return;
   e.preventDefault();
   const tr = e.target.closest('tr[data-key]');
   document.querySelectorAll('#grid tr.drop-target').forEach(t => t.classList.remove('drop-target'));
   if (tr && tr.getAttribute('data-key') !== dragKey) tr.classList.add('drop-target');
 });
-$('grid').addEventListener('drop', async e => {
+$('grid').addEventListener('drop', e => {
+  if (!dragKey) return;
   e.preventDefault();
   const tr = e.target.closest('tr[data-key]');
-  if (!tr || !dragKey) return;
-  const targetKey = tr.getAttribute('data-key');
-  if (targetKey === dragKey) return;
-  const order = S.displayedKeys.slice();
-  const from = order.indexOf(dragKey), to = order.indexOf(targetKey);
-  if (from < 0 || to < 0) return;
-  order.splice(to, 0, order.splice(from, 1)[0]);
-  // Keep rows that have no output_file: address them by row_index instead of
-  // dropping them, so a partial reorder doesn't silently renumber them to the end.
-  const files = order.map(k => {
-    const p = payloadFor(k);
-    if (!p) return null;
-    return p.output_file !== undefined ? p.output_file : {row_index: p.row_index};
-  }).filter(Boolean);
+  const from = dragKey;
   dragKey = null;
-  // Filtered view → reorder only within the visible subset (rows keep the
-  // numbers the subset already owned); unfiltered → global renumbering.
-  const filtered = !!(($('search').value || '').trim() || $('statusFilter').value || $('sceneFilter').value);
-  try {
-    await api(filtered ? 'api/reorder' : 'api/reorder_all', {order: files});
-    S.sortCol = 'shot_number'; S.sortDir = 1;
-    await refreshData();
-    toast('Order saved');
-  } catch (err){ toast(err.message, {error: true}); }
+  clearDropMarks();
+  if (tr) commitReorder(from, tr.getAttribute('data-key'));
 });
 
-/* Touch reorder for mobile/tablet */
-let touchDragRow = null, touchStartY = 0, touchCurrentY = 0;
+/* Touch: a finger on the grip drags the row; anywhere else scrolls as normal.
+   Near the top/bottom edge of the scroll area the list scrolls along. */
+const touchDrag = {row: null, startY: 0, x: 0, y: 0, scroller: null, raf: 0};
+function scrollParent(el){
+  for (let n = el && el.parentElement; n; n = n.parentElement){
+    const oy = getComputedStyle(n).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && n.scrollHeight > n.clientHeight) return n;
+  }
+  return document.scrollingElement;
+}
+function touchTargetRow(){
+  const el = document.elementFromPoint(touchDrag.x, touchDrag.y);
+  const tr = el && el.closest('#grid tr[data-key]');
+  return tr && tr !== touchDrag.row ? tr : null;
+}
+function touchAutoScroll(){
+  if (!touchDrag.row) return;
+  const box = touchDrag.scroller.getBoundingClientRect();
+  const top = Math.max(box.top, 0), bottom = Math.min(box.bottom, window.innerHeight);
+  const edge = 56;
+  let dy = 0;
+  if (touchDrag.y < top + edge) dy = -Math.ceil((top + edge - touchDrag.y) / 4);
+  else if (touchDrag.y > bottom - edge) dy = Math.ceil((touchDrag.y - (bottom - edge)) / 4);
+  if (dy){
+    const before = touchDrag.scroller.scrollTop;
+    touchDrag.scroller.scrollTop += dy;
+    touchDrag.startY -= touchDrag.scroller.scrollTop - before;
+    paintTouchDrag();
+  }
+  touchDrag.raf = requestAnimationFrame(touchAutoScroll);
+}
+function paintTouchDrag(){
+  const row = touchDrag.row;
+  row.style.transform = 'translateY(' + (touchDrag.y - touchDrag.startY) + 'px)';
+  document.querySelectorAll('#grid tr.drop-target').forEach(t => t.classList.remove('drop-target'));
+  const target = touchTargetRow();
+  if (target) target.classList.add('drop-target');
+}
+function endTouchDrag(){
+  cancelAnimationFrame(touchDrag.raf);
+  const row = touchDrag.row;
+  if (row){ row.style.transform = ''; row.style.zIndex = ''; row.style.position = ''; row.style.pointerEvents = ''; }
+  clearDropMarks();
+  touchDrag.row = null;
+  return row;
+}
 $('grid').addEventListener('touchstart', e => {
-  const tr = e.target.closest('tr[data-key]');
-  if (!tr || e.target.closest('.rowchk')){ touchDragRow = null; return; }
-  touchDragRow = tr;
-  touchStartY = e.touches[0].clientY;
-  touchCurrentY = touchStartY;
+  const grip = e.target.closest('.drag-handle:not(.off)');
+  if (!grip || e.touches.length !== 1) return;   // not the grip: let the page scroll
+  e.preventDefault();
+  const row = grip.closest('tr[data-key]');
+  touchDrag.row = row;
+  touchDrag.x = e.touches[0].clientX;
+  touchDrag.y = touchDrag.startY = e.touches[0].clientY;
+  touchDrag.scroller = scrollParent(row);
+  row.style.position = 'relative';
+  row.style.zIndex = '5';
+  // The row follows the finger; without this, hit-testing under the finger
+  // finds the dragged row itself instead of the drop target.
+  row.style.pointerEvents = 'none';
+  row.classList.add('dragging');
+  touchDrag.raf = requestAnimationFrame(touchAutoScroll);
 }, {passive: false});
 $('grid').addEventListener('touchmove', e => {
-  if (!touchDragRow) return;
+  if (!touchDrag.row) return;
   e.preventDefault();
-  touchCurrentY = e.touches[0].clientY;
-  const dy = touchCurrentY - touchStartY;
-  // Show visual feedback
-  touchDragRow.style.transform = 'translateY(' + dy + 'px)';
-  touchDragRow.style.zIndex = '5';
-  touchDragRow.style.position = 'relative';
-  touchDragRow.classList.add('dragging');
-  // Highlight drop target
-  document.querySelectorAll('#grid tr.drop-target').forEach(t => t.classList.remove('drop-target'));
-  const target = document.elementFromPoint(e.touches[0].clientX, touchCurrentY);
-  if (target){
-    const targetTr = target.closest('tr[data-key]');
-    if (targetTr && targetTr !== touchDragRow) targetTr.classList.add('drop-target');
-  }
+  touchDrag.x = e.touches[0].clientX;
+  touchDrag.y = e.touches[0].clientY;
+  paintTouchDrag();
 }, {passive: false});
-$('grid').addEventListener('touchend', async e => {
-  if (!touchDragRow) return;
-  // Reset visual state
-  touchDragRow.style.transform = '';
-  touchDragRow.style.zIndex = '';
-  touchDragRow.style.position = '';
-  document.querySelectorAll('#grid tr').forEach(tr => tr.classList.remove('dragging','drop-target'));
-  const dy = touchCurrentY - touchStartY;
-  const row = touchDragRow;
-  touchDragRow = null;
-  // Only trigger if dragged more than 15px
-  if (Math.abs(dy) < 15) return;
-  dragKey = row.getAttribute('data-key');
-  const target = document.elementFromPoint(50, touchCurrentY);
-  if (!target) return;
-  const targetTr = target.closest('tr[data-key]');
-  if (!targetTr || targetTr === row) return;
-  const targetKey = targetTr.getAttribute('data-key');
-  if (targetKey === dragKey) return;
-  const order = S.displayedKeys.slice();
-  const from = order.indexOf(dragKey), to = order.indexOf(targetKey);
-  if (from < 0 || to < 0) return;
-  order.splice(to, 0, order.splice(from, 1)[0]);
-  const files = order.map(k => {
-    const p = payloadFor(k);
-    if (!p) return null;
-    return p.output_file !== undefined ? p.output_file : {row_index: p.row_index};
-  }).filter(Boolean);
-  dragKey = null;
-  const filtered = !!(($('search').value || '').trim() || $('statusFilter').value || $('sceneFilter').value);
-  try {
-    await api(filtered ? 'api/reorder' : 'api/reorder_all', {order: files});
-    S.sortCol = 'shot_number'; S.sortDir = 1;
-    await refreshData();
-    toast('Order saved');
-  } catch (err){ toast(err.message, {error: true}); }
+$('grid').addEventListener('touchend', () => {
+  if (!touchDrag.row) return;
+  const target = touchTargetRow();
+  const row = endTouchDrag();
+  if (target) commitReorder(row.getAttribute('data-key'), target.getAttribute('data-key'));
 });
+$('grid').addEventListener('touchcancel', () => { if (touchDrag.row) endTouchDrag(); });
 
 /* ============ Consistency contact sheet ============ */
 const HERO_KEYWORD_STOP_WORDS = new Set([

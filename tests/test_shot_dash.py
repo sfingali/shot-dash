@@ -2954,7 +2954,6 @@ def test_unnumbered_script_is_numbered_in_order():
 
 
 @pytest.mark.parametrize("filename,content,message", [
-    ("x.pdf", "whatever", "Could not read x.pdf"),
     ("x.docx", "whatever", "Upload a Fade In project"),
     ("x.fdx", "<FinalDraft><Content/></FinalDraft>", "No scenes found"),
     ("x.fdx", "<html/>", "Not a Final Draft"),
@@ -3244,6 +3243,14 @@ def test_screenplay_upload_rejects_bad_payloads(data, message):
         shot_dash.Handler._screenplay_upload(data)
 
 
+def test_bad_pdf_is_a_400_when_the_toolkit_is_installed():
+    shot_dash.ensure_toolkit_path()
+    pytest.importorskip("script_cli")
+    with pytest.raises(shot_dash.ApiError, match="Could not read x.pdf") as exc:
+        shot_dash.parse_screenplay_file("x.pdf", "whatever")
+    assert exc.value.status == 400
+
+
 def test_ensure_toolkit_path_appends_without_shadowing(tmp_path, monkeypatch):
     """Extra library paths are appended, so app/venv packages still win, and
     a path is never added twice."""
@@ -3251,9 +3258,8 @@ def test_ensure_toolkit_path_appends_without_shadowing(tmp_path, monkeypatch):
     extra = tmp_path / "site-packages"
     extra.mkdir()
     monkeypatch.setenv("SHOTDASH_LIB_PATH", str(extra))
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    marker = "/usr/lib/python3.13"  # a path that must stay ahead of ours
-    assert marker in sys.path
+    marker = "/stdlib-marker"  # stands in for a path that must stay ahead of ours
+    monkeypatch.setattr(sys, "path", list(sys.path) + [marker])
     shot_dash.ensure_toolkit_path()
     shot_dash.ensure_toolkit_path()
     assert sys.path.count(str(extra)) == 1
@@ -3280,3 +3286,31 @@ def test_screenplay_import_route_accepts_a_fadein_upload(screenplay_project):
     drafts = list((project / "screenplay" / "drafts").glob("*.fadein"))
     assert len(drafts) == 1 and drafts[0].read_bytes() == data
 
+
+
+def test_reorder_all_then_shot_numbers_restores_exactly(screenplay_project):
+    handler, project, _ = screenplay_project
+    rows, _ = shot_dash.read_csv()
+    snapshot = [{"row_index": i, "output_file": r["output_file"], "shot_number": r["shot_number"]}
+                for i, r in enumerate(rows)]
+    assert [r["shot_number"] for r in rows] == ["1", "2", "1"]
+    shot_dash.Handler.POST_ROUTES["/api/reorder_all"](handler, {"order": ["c.png", "a.png", "b.png"]})
+    rows, _ = shot_dash.read_csv()
+    assert [r["shot_number"] for r in rows] == ["2", "3", "1"]   # global renumbering
+    shot_dash.Handler.POST_ROUTES["/api/shot_numbers"](handler, {"items": snapshot})
+    rows, _ = shot_dash.read_csv()
+    assert [r["shot_number"] for r in rows] == ["1", "2", "1"]   # per-scene numbers back
+
+
+@pytest.mark.parametrize("items,status", [
+    ([{"row_index": 0, "output_file": "b.png", "shot_number": "9"}], 409),
+    ([{"row_index": 7, "output_file": "a.png", "shot_number": "9"}], 400),
+    ([], 400),
+])
+def test_shot_numbers_refuses_stale_or_bad_items(screenplay_project, items, status):
+    handler, project, _ = screenplay_project
+    before = (project / "shots.csv").read_bytes()
+    with pytest.raises(shot_dash.ApiError) as exc:
+        shot_dash.Handler.POST_ROUTES["/api/shot_numbers"](handler, {"items": items})
+    assert exc.value.status == status
+    assert (project / "shots.csv").read_bytes() == before
