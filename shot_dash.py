@@ -63,6 +63,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -3286,15 +3287,60 @@ def merge_unnumbered_headings(scenes):
     return out
 
 
+TOOLKIT_FORMATS = (".fadein", ".pdf")
+
+
+def toolkit_to_fdx_text(filename, content):
+    """Final Draft XML for formats this app can't read on its own.
+
+    A Fade In project (.fadein) or a PDF export is parsed by
+    open-fdx-toolkit (MIT), then re-emitted as FDX so the import path is
+    identical to a .fdx upload — same numbering, slugline and character
+    handling as everything else.
+    """
+    try:
+        from script_cli import parse_any
+        from fdx_builder import FDXDocument, scene_from_parsed
+    except ImportError as exc:
+        raise ApiError("This server is missing the screenplay converters "
+                       "(open-fdx-toolkit, and pymupdf for PDFs): %s" % exc, 500)
+    suffix = os.path.splitext(filename or "")[1].lower()
+    data = content.encode("utf-8") if isinstance(content, str) else content
+    workdir = tempfile.mkdtemp(prefix="screenplay-import-")
+    try:
+        source = os.path.join(workdir, "upload" + suffix)
+        with open(source, "wb") as fh:
+            fh.write(data)
+        try:
+            parsed = parse_any(source)
+        except ImportError as exc:
+            raise ApiError("PDF import needs pymupdf on the server: %s" % exc, 500)
+        except Exception as exc:
+            raise ApiError("Could not read %s: %s" % (filename, exc), 400)
+        if not parsed:
+            raise ApiError("No scenes found in %s" % filename, 400)
+        doc = FDXDocument(title=os.path.splitext(filename or "draft")[0])
+        for scene in parsed:
+            # Fade In keeps scene headings in its own casing; sluglines read
+            # as uppercase everywhere else in the app.
+            scene.slugline = (scene.slugline or "").strip().upper()
+            doc.add_scene(scene_from_parsed(scene))
+        return doc.to_xml()
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
 def parse_screenplay_file(filename, content):
     ext = os.path.splitext(filename or "")[1].lower()
     if ext == ".fdx":
         scenes = parse_fdx_screenplay(content)
     elif ext == ".fountain":
         scenes = parse_fountain_screenplay(content)
+    elif ext in TOOLKIT_FORMATS:
+        scenes = parse_fdx_screenplay(toolkit_to_fdx_text(filename, content))
     else:
-        raise ApiError("Upload a Final Draft (.fdx) or Fountain (.fountain) file — "
-                       "in Fade In use File > Export", 400)
+        raise ApiError("Upload a Fade In project (.fadein), a Final Draft (.fdx), "
+                       "a PDF export, or Fountain (.fountain) file", 400)
     if not scenes:
         raise ApiError("No scenes found in %s" % filename, 400)
     return merge_unnumbered_headings(scenes)
@@ -3365,7 +3411,8 @@ def save_screenplay_draft(filename, content, scenes):
     draft_name, f = _open_unique(drafts, "%s-%s" % (
         time.strftime("%Y%m%d-%H%M%S"), (_slug(stem)[:60] or "draft")), ext.lower())
     with f:
-        f.write(content.encode("utf-8"))
+        # .fadein and .pdf arrive as bytes; the text formats as str.
+        f.write(content if isinstance(content, bytes) else content.encode("utf-8"))
     sp = load_screenplay() or {}
     history = list(sp.get("history") or [])
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -6765,6 +6812,15 @@ class Handler(BaseHTTPRequestHandler):
         content = data.get("content")
         if not filename:
             raise ApiError("Missing filename")
+        if data.get("binary"):
+            # .fadein and .pdf arrive base64-encoded; the text formats do not.
+            try:
+                content = base64.b64decode(str(content or ""), validate=True)
+            except Exception:
+                raise ApiError("Could not read the uploaded file")
+            if not content:
+                raise ApiError("The file is empty")
+            return filename, content
         if not isinstance(content, str) or not content.strip():
             raise ApiError("The file is empty")
         return filename, content
