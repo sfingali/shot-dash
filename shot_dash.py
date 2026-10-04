@@ -87,12 +87,24 @@ BIND_HOST = "127.0.0.1"
 MAX_BODY_BYTES = 1048576   # POST bodies over 1 MB are rejected (413)
 GEN_CONCURRENCY = 5        # max in-flight generate/edit requests per client IP
 
-# Legacy defaults — used once to seed the default "the-waif" project.
-DEFAULT_CSV_PATH = "/opt/data/home/projects/the-waif/storyboard_shots.csv"
-DEFAULT_FRAMES_DIR = "/opt/data/home/projects/the-waif/storyboards_gpt"
-DEFAULT_REFS_DIR = "/opt/data/home/projects/the-waif/storyboard_reference"
-DEFAULT_CANON_DIR = "/opt/data/home/projects/the-waif"
-ENV_PATH = "/opt/data/profiles/heavy/.env"
+# Defaults — used once to seed the default "the-waif" project. The legacy
+# paths are the original production server's; anywhere else (a fresh clone)
+# they fall back to paths inside the repo, so clone-and-run works as the
+# README describes.
+_REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+_LEGACY_ROOT = "/opt/data/home/projects/the-waif"
+_LEGACY_ENV = "/opt/data/profiles/heavy/.env"
+if os.path.isdir(_LEGACY_ROOT):
+    DEFAULT_CSV_PATH = os.path.join(_LEGACY_ROOT, "storyboard_shots.csv")
+    DEFAULT_FRAMES_DIR = os.path.join(_LEGACY_ROOT, "storyboards_gpt")
+    DEFAULT_REFS_DIR = os.path.join(_LEGACY_ROOT, "storyboard_reference")
+    DEFAULT_CANON_DIR = _LEGACY_ROOT
+else:
+    DEFAULT_CANON_DIR = os.path.join(_REPO_DIR, "projects", "the-waif")
+    DEFAULT_CSV_PATH = os.path.join(_REPO_DIR, "storyboard_shots.csv")
+    DEFAULT_FRAMES_DIR = os.path.join(DEFAULT_CANON_DIR, "frames")
+    DEFAULT_REFS_DIR = os.path.join(DEFAULT_CANON_DIR, "refs")
+ENV_PATH = _LEGACY_ENV if os.path.isfile(_LEGACY_ENV) else os.path.join(_REPO_DIR, ".env")
 
 # Active-project paths. Everything below reads these globals exactly as it
 # did before the project system existed; load_project() repoints them when
@@ -1290,6 +1302,22 @@ def presentation_text(value, message):
     return value.strip()
 
 
+PRESENTATION_KINDS = ("frame", "ref", "generic")
+
+
+def presentation_kind(value):
+    """Validate an item kind; omitted means "frame", matching the add default."""
+    kind = "frame" if value is None else value
+    if kind not in PRESENTATION_KINDS:
+        raise ApiError("Kind must be one of: %s" % ", ".join(PRESENTATION_KINDS), 400)
+    return kind
+
+
+def presentation_key(item):
+    # Items are identified by (file, kind): a frame and a ref may share a name.
+    return (item["file"], item.get("kind", "frame"))
+
+
 def mutate_presentation(data, action):
     with PRESENTATIONS_LOCK:
         store = load_presentations()
@@ -1318,10 +1346,8 @@ def mutate_presentation(data, action):
                 if not isinstance(files, list) or not files:
                     raise ApiError("Files are required", 400)
                 files = [presentation_text(f, "File is required") for f in files]
-                kind = data.get("kind", "frame")
-                if not isinstance(kind, str) or not kind.strip():
-                    raise ApiError("Kind is required", 400)
-                existing = {(item["file"], item.get("kind", "frame")) for item in items}
+                kind = presentation_kind(data.get("kind"))
+                existing = {presentation_key(item) for item in items}
                 for file in files:
                     key = (file, kind)
                     if key not in existing:
@@ -1332,20 +1358,31 @@ def mutate_presentation(data, action):
                 order = data.get("order")
                 if not isinstance(order, list):
                     raise ApiError("Order must be a list", 400)
-                order = [presentation_text(f, "File is required") for f in order]
+                # Entries are {file, kind} objects, or bare file names that
+                # take the request-level kind (default "frame").
+                default_kind = presentation_kind(data.get("kind"))
+                keys = []
+                for entry in order:
+                    if isinstance(entry, dict):
+                        keys.append((presentation_text(entry.get("file"), "File is required"),
+                                     presentation_kind(entry.get("kind"))))
+                    else:
+                        keys.append((presentation_text(entry, "File is required"), default_kind))
                 positions = {}
-                for file in order:
-                    positions.setdefault(file, len(positions))
-                items.sort(key=lambda item: positions.get(item["file"], len(positions)))
+                for key in keys:
+                    positions.setdefault(key, len(positions))
+                items.sort(key=lambda item: positions.get(presentation_key(item), len(positions)))
             else:
-                file = presentation_text(data.get("file"), "File is required")
+                key = (presentation_text(data.get("file"), "File is required"),
+                       presentation_kind(data.get("kind")))
                 if action == "remove":
-                    presentation["items"] = [item for item in items if item["file"] != file]
+                    presentation["items"] = [item for item in items
+                                             if presentation_key(item) != key]
                 elif action == "caption":
                     caption = data.get("caption", "")
                     if not isinstance(caption, str):
                         raise ApiError("Caption must be a string", 400)
-                    item = next((item for item in items if item["file"] == file), None)
+                    item = next((item for item in items if presentation_key(item) == key), None)
                     if item is None:
                         raise ApiError("File not found", 404)
                     item["caption"] = caption
@@ -1354,12 +1391,130 @@ def mutate_presentation(data, action):
         return {"ok": True} if action == "delete" else {"presentation": presentation}
 
 
+def repoint_presentation_ref(old_rel, new_rel):
+    """Follow a ref that moved inside the refs tree (move, archive, bin,
+    restore) so presentations keep pointing at it. Best effort: the file has
+    already moved on disk, so a bad presentations store must not fail it."""
+    if old_rel == new_rel:
+        return
+    try:
+        with PRESENTATIONS_LOCK:
+            store = load_presentations()
+            changed = False
+            for presentation in store["presentations"]:
+                keys = {presentation_key(item) for item in presentation["items"]}
+                items = []
+                for item in presentation["items"]:
+                    if presentation_key(item) == (old_rel, "ref"):
+                        changed = True
+                        if (new_rel, "ref") in keys:
+                            continue  # already in this deck under the new path
+                        item = dict(item, file=new_rel)
+                    items.append(item)
+                presentation["items"] = items
+            if changed:
+                save_presentations(store)
+    except (ApiError, OSError) as e:
+        print("Warning: could not update presentations for moved ref: %s" % e)
+
+
 PRESENTATION_PDF_DPI = 150
 PRESENTATION_PDF_SIZE = (round(297 / 25.4 * PRESENTATION_PDF_DPI),
                          round(210 / 25.4 * PRESENTATION_PDF_DPI))
 PRESENTATION_PDF_MARGIN = 75
-PRESENTATION_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-PRESENTATION_BOLD_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+PRESENTATION_CAPTION_LINES = 4   # longer captions are cut with an ellipsis
+PRESENTATION_TITLE_LINES = 3
+# First existing file wins: Linux (DejaVu), macOS, Windows. If none exist,
+# Pillow's bundled default font is used, so export never fails on fonts.
+PRESENTATION_FONTS = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/Library/Fonts/Arial.ttf",
+    "C:\\Windows\\Fonts\\arial.ttf",
+)
+PRESENTATION_BOLD_FONTS = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/Library/Fonts/Arial Bold.ttf",
+    "C:\\Windows\\Fonts\\arialbd.ttf",
+)
+
+
+# Wide-coverage fonts for text the main font can't draw (CJK, etc.). The
+# first one that covers every character of a label/caption/title is used
+# for that whole string; without any, missing characters render as boxes
+# (the text layer still carries them, so search and copy still work).
+PRESENTATION_FALLBACK_FONTS = (
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/Library/Fonts/Arial Unicode.ttf",
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "C:\\Windows\\Fonts\\msyh.ttc",
+    "C:\\Windows\\Fonts\\msgothic.ttc",
+    "C:\\Windows\\Fonts\\malgun.ttf",
+)
+_MISSING_PROBE = "\U0010fffd"   # never assigned, so it always draws .notdef
+
+
+def _glyph_signature(font, ch):
+    left, top, right, bottom = font.getbbox(ch)
+    im = Image.new("L", (max(1, right - left), max(1, bottom - top)))
+    ImageDraw.Draw(im).text((-left, -top), ch, font=font, fill=255)
+    return font.getlength(ch), im.size, im.tobytes()
+
+
+def _font_covers(font, chars, cache):
+    """How many of chars the font draws as a real glyph (not .notdef)."""
+    known = cache.setdefault(("covers", id(font)), {})
+    if None not in known:
+        known[None] = _glyph_signature(font, _MISSING_PROBE)
+    count = 0
+    for ch in chars:
+        if ch not in known:
+            known[ch] = _glyph_signature(font, ch) != known[None]
+        count += known[ch]
+    return count
+
+
+def _font_for_text(text, font, cache):
+    """font if it covers text, else the fallback font that covers most of it.
+    cache is the per-export fonts dict, so faces are loaded once per export."""
+    chars = {ch for ch in str(text or "") if not ch.isspace()}
+    best, best_n = font, _font_covers(font, chars, cache)
+    if best_n == len(chars):
+        return font
+    for path in PRESENTATION_FALLBACK_FONTS:
+        key = ("fallback", path, font.size)
+        if key not in cache:
+            try:
+                cache[key] = ImageFont.truetype(path, font.size)
+            except OSError:
+                cache[key] = None
+        alt = cache[key]
+        if alt is None:
+            continue
+        n = _font_covers(alt, chars, cache)
+        if n > best_n:
+            best, best_n = alt, n
+            if n == len(chars):
+                break
+    return best
+
+
+def presentation_font(size, bold=False):
+    for path in (PRESENTATION_BOLD_FONTS if bold else PRESENTATION_FONTS):
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            continue
+    try:
+        return ImageFont.load_default(size)
+    except TypeError:  # Pillow < 10.1 has no sized default font
+        return ImageFont.load_default()
 
 
 def presentation_image_path(item):
@@ -1374,120 +1529,350 @@ def presentation_image_path(item):
     return filepath
 
 
-def _presentation_text(draw, xy, text, font, fill, max_width):
-    """Draw wrapped text and return the number of lines used."""
-    words = str(text or "").split()
+def _text_width(draw, text, font):
+    return draw.textbbox((0, 0), text, font=font)[2]
+
+
+def _wrap_text(draw, text, font, max_width, max_lines):
+    """Word-wrap text to max_width; past max_lines, cut the last line with
+    an ellipsis. Words wider than a whole line are broken by character."""
     lines, line = [], ""
-    for word in words:
+    for word in str(text or "").split():
+        while _text_width(draw, word, font) > max_width and len(word) > 1:
+            cut = len(word) - 1
+            while cut > 1 and _text_width(draw, word[:cut], font) > max_width:
+                cut -= 1
+            if line:
+                lines.append(line)
+                line = ""
+            lines.append(word[:cut])
+            word = word[cut:]
         candidate = (line + " " + word).strip()
-        if line and draw.textbbox((0, 0), candidate, font=font)[2] > max_width:
+        if line and _text_width(draw, candidate, font) > max_width:
             lines.append(line)
             line = word
         else:
             line = candidate
-    if line or not lines:
+    if line:
         lines.append(line)
-    line_height = draw.textbbox((0, 0), "Ag", font=font)[3]
-    for i, value in enumerate(lines):
-        draw.text((xy[0], xy[1] + i * line_height), value, font=font, fill=fill)
-    return len(lines)
+    if len(lines) > max_lines:
+        last = lines[max_lines - 1]
+        while last and _text_width(draw, last + "…", font) > max_width:
+            last = last[:-1].rstrip()
+        lines = lines[:max_lines - 1] + [last + "…"]
+    return lines
+
+
+def _line_height(draw, font):
+    return round(draw.textbbox((0, 0), "Ag", font=font)[3] * 1.25)
+
+
+def presentation_item_label(item, by_file):
+    """'Scene 7 · Shot 2' for frames with a CSV row, else the file name."""
+    if item.get("kind", "frame") == "frame":
+        row = by_file.get((item.get("file") or "").strip(), {})
+        scene = (row.get("scene_number") or "").strip()
+        shot = (row.get("shot_number") or "").strip()
+        parts = (["Scene " + scene] if scene else []) + (["Shot " + shot] if shot else [])
+        if parts:
+            return " · ".join(parts)
+    return os.path.basename(item.get("file") or "")
+
+
+def render_presentation_page(image, label, caption, fonts):
+    """One A4-landscape page: the image fitted above a label + caption block.
+    Returns (page, texts) where texts are (x, baseline_y, line, font) for the
+    PDF's searchable text layer."""
+    page_w, page_h = PRESENTATION_PDF_SIZE
+    margin = PRESENTATION_PDF_MARGIN
+    page = Image.new("RGB", PRESENTATION_PDF_SIZE, "white")
+    draw = ImageDraw.Draw(page)
+    text_w = page_w - 2 * margin
+    label_font = _font_for_text(label, fonts["bold"], fonts)
+    caption_font = _font_for_text(caption, fonts["body"], fonts)
+    label_lines = _wrap_text(draw, label, label_font, text_w, 1) if label else []
+    caption_lines = _wrap_text(draw, caption, caption_font, text_w,
+                               PRESENTATION_CAPTION_LINES) if caption else []
+    label_h = _line_height(draw, label_font)
+    body_h = _line_height(draw, caption_font)
+    text_h = len(label_lines) * label_h + len(caption_lines) * body_h
+    text_y = page_h - margin - text_h
+
+    box_h = text_y - margin - (20 if text_h else 0)
+    scale = min(text_w / image.width, box_h / image.height, 1.0)
+    size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+    if size != image.size:
+        image = image.resize(size, Image.Resampling.LANCZOS)
+    page.paste(image, ((page_w - image.width) // 2,
+                       margin + (box_h - image.height) // 2))
+
+    texts = []
+    y = text_y
+    for lines, font, line_h, fill in ((label_lines, label_font, label_h, "black"),
+                                      (caption_lines, caption_font, body_h, "#333333")):
+        for line in lines:
+            draw.text((margin, y), line, font=font, fill=fill)
+            texts.append((margin, y + font.getmetrics()[0], line, font))
+            y += line_h
+    return page, texts
+
+
+def render_presentation_title(name, subtitle, fonts):
+    page_w, page_h = PRESENTATION_PDF_SIZE
+    page = Image.new("RGB", PRESENTATION_PDF_SIZE, "white")
+    draw = ImageDraw.Draw(page)
+    title_font = _font_for_text(name, fonts["title"], fonts)
+    sub_font = _font_for_text(subtitle, fonts["small"], fonts)
+    lines = _wrap_text(draw, name, title_font, page_w - 2 * PRESENTATION_PDF_MARGIN,
+                       PRESENTATION_TITLE_LINES) or [""]
+    title_h = _line_height(draw, title_font)
+    sub_h = _line_height(draw, sub_font)
+    y = (page_h - len(lines) * title_h - 30 - sub_h) // 2
+    texts = []
+
+    def centred(line, font, fill):
+        x = (page_w - _text_width(draw, line, font)) // 2
+        draw.text((x, y), line, font=font, fill=fill)
+        texts.append((x, y + font.getmetrics()[0], line, font))
+
+    for line in lines:
+        centred(line, title_font, "black")
+        y += title_h
+    y += 30
+    centred(subtitle, sub_font, "#555555")
+    return page, texts
+
+
+def _glyphless_ttf():
+    """A tiny valid TrueType font whose two glyphs are blank. The PDF text
+    layer is drawn invisibly in it: a ToUnicode map makes the text
+    searchable and copyable in any script, without embedding a real font
+    (a CJK one is many MB)."""
+    import struct
+    tables = {
+        b"cmap": struct.pack(">HHHHI", 0, 1, 3, 1, 12)
+                 + struct.pack(">12H", 4, 24, 0, 2, 2, 0, 0, 0xFFFF, 0, 0xFFFF, 1, 0),
+        b"glyf": b"\0\0\0\0",
+        b"head": struct.pack(">IIIIHHqqhhhhHHhhh", 0x00010000, 0x00010000, 0,
+                             0x5F0F3CF5, 0x000B, 1000, 0, 0, 0, -200, 500, 800,
+                             0, 3, 2, 0, 0),
+        b"hhea": struct.pack(">IhhhHhhhhhhhhhhhH", 0x00010000, 800, -200, 0, 500,
+                             0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2),
+        b"hmtx": struct.pack(">HhHh", 500, 0, 500, 0),
+        b"loca": struct.pack(">HHH", 0, 0, 0),
+        b"maxp": struct.pack(">I14H", 0x00010000, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0,
+                             0, 0, 0, 0),
+        b"name": struct.pack(">HHH", 0, 0, 6),
+        b"post": struct.pack(">IIhhIIIII", 0x00030000, 0, -100, 50, 0, 0, 0, 0, 0),
+    }
+
+    def checksum(data):
+        data += b"\0" * (-len(data) % 4)
+        return sum(struct.unpack(">%dI" % (len(data) // 4), data)) & 0xFFFFFFFF
+
+    n = len(tables)
+    header = struct.pack(">IHHHH", 0x00010000, n, 128, 3, n * 16 - 128)
+    offset = len(header) + 16 * n
+    directory, body = b"", b""
+    for tag in sorted(tables):
+        data = tables[tag]
+        directory += struct.pack(">4sIII", tag, checksum(data), offset + len(body), len(data))
+        body += data + b"\0" * (-len(data) % 4)
+    font = bytearray(header + directory + body)
+    head_at = font.index(struct.pack(">I", 0x5F0F3CF5)) - 4
+    font[head_at:head_at + 4] = struct.pack(">I", (0xB1B0AFBA - checksum(bytes(font))) & 0xFFFFFFFF)
+    return bytes(font)
+
+
+class StreamingPdfWriter:
+    """Minimal PDF writer: each page is one full-page JPEG, written as soon
+    as it is rendered, so a long deck holds one page in memory at a time
+    (Pillow's save_all keeps every page until the end). Pages can be added
+    in any order; finish() takes the reading order.
+
+    Text drawn into a page can be passed to add_page; it is laid over the
+    picture as invisible text (render mode 3, like an OCR'd scan) so it can
+    be selected, searched and copied in any script."""
+
+    def __init__(self, f, dpi):
+        self.f = f
+        self.dpi = dpi
+        self.offsets = {}
+        self.next_num = 3          # 1 = catalog, 2 = page tree
+        # Type0 font, CIDFont, descriptor, font file, CID->GID map, ToUnicode
+        self.font_nums = [self._alloc() for _ in range(6)]
+        self.cids = {}             # (face, char) -> CID; CID n is chars[n - 1]
+        self.chars, self.widths = [], []
+        f.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+
+    def _cid(self, font, ch):
+        # Same character in two faces (bold/regular) gets two CIDs, because
+        # its advance width differs; both map back to the same Unicode.
+        key = (str(getattr(font, "path", id(font))), getattr(font, "index", 0), ch)
+        if key not in self.cids:
+            if len(self.chars) >= 0xFFFE:
+                return 0
+            self.chars.append(ch)
+            self.widths.append(round(font.getlength(ch) * 1000 / font.size))
+            self.cids[key] = len(self.chars)
+        return self.cids[key]
+
+    def _text_ops(self, texts, page_h):
+        ops = []
+        for x, baseline, line, font in texts:
+            if not line:
+                continue
+            code = "".join("%04X" % self._cid(font, ch) for ch in line)
+            ops.append(b"BT 3 Tr /F1 %.2f Tf %.2f %.2f Td <%s> Tj ET" % (
+                font.size * 72 / self.dpi, x * 72 / self.dpi,
+                (page_h - baseline) * 72 / self.dpi, code.encode()))
+        return b"\n".join(ops)
+
+    def _alloc(self):
+        num = self.next_num
+        self.next_num += 1
+        return num
+
+    def _object(self, num, body, stream=None):
+        self.offsets[num] = self.f.tell()
+        self.f.write(b"%d 0 obj\n" % num + body)
+        if stream is not None:
+            self.f.write(b"\nstream\n" + stream + b"\nendstream")
+        self.f.write(b"\nendobj\n")
+
+    def add_page(self, page, texts=()):
+        """Write a rendered RGB page plus its (x, baseline_y, text, font)
+        text layer in page pixels; returns its page object number."""
+        buf = io.BytesIO()
+        page.save(buf, "JPEG", quality=90)
+        data = buf.getvalue()
+        w_pt = page.width * 72 / self.dpi
+        h_pt = page.height * 72 / self.dpi
+        image_num, content_num, page_num = self._alloc(), self._alloc(), self._alloc()
+        self._object(image_num, (
+            b"<< /Type /XObject /Subtype /Image /Width %d /Height %d "
+            b"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode "
+            b"/Length %d >>" % (page.width, page.height, len(data))), data)
+        content = b"q %.2f 0 0 %.2f 0 0 cm /Im0 Do Q\n" % (w_pt, h_pt)
+        content += self._text_ops(texts, page.height)
+        self._object(content_num, b"<< /Length %d >>" % len(content), content)
+        self._object(page_num, (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] "
+            b"/Resources << /XObject << /Im0 %d 0 R >> /Font << /F1 %d 0 R >> >> "
+            b"/Contents %d 0 R >>"
+            % (w_pt, h_pt, image_num, self.font_nums[0], content_num)))
+        return page_num
+
+    def _write_font(self):
+        type0, cid_font, descriptor, font_file, cid_to_gid, to_unicode = self.font_nums
+        ttf = _glyphless_ttf()
+        self._object(font_file, b"<< /Length %d /Length1 %d >>" % (len(ttf), len(ttf)), ttf)
+        gid_map = b"\0\0" + b"\0\1" * len(self.chars)   # every CID -> blank glyph 1
+        self._object(cid_to_gid, b"<< /Length %d >>" % len(gid_map), gid_map)
+        self._object(descriptor, (
+            b"<< /Type /FontDescriptor /FontName /GlyphLessFont /Flags 5 "
+            b"/FontBBox [0 -200 500 800] /ItalicAngle 0 /Ascent 800 /Descent -200 "
+            b"/CapHeight 700 /StemV 80 /FontFile2 %d 0 R >>" % font_file))
+        widths = (b"/W [1 [%s]] " % b" ".join(b"%d" % w for w in self.widths)
+                  if self.widths else b"")
+        self._object(cid_font, (
+            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /GlyphLessFont "
+            b"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+            b"/FontDescriptor %d 0 R /DW 500 %s/CIDToGIDMap %d 0 R >>"
+            % (descriptor, widths, cid_to_gid)))
+        pairs = ["<%04X> <%s>" % (cid, ch.encode("utf-16-be").hex().upper())
+                 for cid, ch in enumerate(self.chars, 1)]
+        blocks = "".join("%d beginbfchar\n%s\nendbfchar\n" % (len(chunk), "\n".join(chunk))
+                         for chunk in (pairs[i:i + 100] for i in range(0, len(pairs), 100)))
+        cmap = ("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+                "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+                "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+                "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+                + blocks +
+                "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n").encode()
+        self._object(to_unicode, b"<< /Length %d >>" % len(cmap), cmap)
+        self._object(type0, (
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /GlyphLessFont /Encoding /Identity-H "
+            b"/DescendantFonts [%d 0 R] /ToUnicode %d 0 R >>" % (cid_font, to_unicode)))
+
+    def finish(self, page_order):
+        self._write_font()
+        kids = b" ".join(b"%d 0 R" % num for num in page_order)
+        self._object(2, b"<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, len(page_order)))
+        self._object(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+        xref = self.f.tell()
+        self.f.write(b"xref\n0 %d\n0000000000 65535 f \n" % self.next_num)
+        for num in range(1, self.next_num):
+            self.f.write(b"%010d 00000 n \n" % self.offsets[num])
+        self.f.write(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n"
+                     % (self.next_num, xref))
+
+
+def _open_unique(directory, stem, ext):
+    """Create and open a new file, adding -2, -3... rather than overwrite."""
+    n = 1
+    while True:
+        filename = "%s%s%s" % (stem, "" if n == 1 else "-%d" % n, ext)
+        try:
+            return filename, open(os.path.join(directory, filename), "xb")
+        except FileExistsError:
+            n += 1
 
 
 def build_presentation_pdf(presentation):
-    """Build and save a presentation PDF, returning its relative filename."""
+    """Build and save a presentation PDF, returning (filename, skipped)."""
     if Image is None:
         raise ApiError("Pillow is required for PDF export", 500)
     if not presentation.get("items"):
         raise ApiError("Nothing to export", 400)
 
-    try:
-        font = ImageFont.truetype(PRESENTATION_FONT, 25)
-        bold = ImageFont.truetype(PRESENTATION_BOLD_FONT, 25)
-        title_font = ImageFont.truetype(PRESENTATION_BOLD_FONT, 58)
-        small_font = ImageFont.truetype(PRESENTATION_FONT, 25)
-    except (OSError, NameError):
-        raise ApiError("Presentation fonts are unavailable", 500)
-
-    rows = []
+    fonts = {"body": presentation_font(25), "bold": presentation_font(25, bold=True),
+             "title": presentation_font(58, bold=True), "small": presentation_font(25)}
     with CSV_LOCK:
         csv_rows, _ = read_csv()
-    for row in csv_rows:
-        rows.append(row)
-    by_file = {(row.get("output_file") or "").strip(): row for row in rows}
+    by_file = {(row.get("output_file") or "").strip(): row for row in csv_rows}
 
-    pages = []
-    skipped = []
-    page_w, page_h = PRESENTATION_PDF_SIZE
-    margin = PRESENTATION_PDF_MARGIN
-    for item in presentation.get("items", []):
-        filepath = presentation_image_path(item)
-        if not filepath:
-            skipped.append(item.get("file", ""))
-            continue
-        try:
-            with Image.open(filepath) as source:
-                image = source.convert("RGBA")
-                background = Image.new("RGB", image.size, "white")
-                background.paste(image, mask=image.getchannel("A"))
-                image = background
-        except (OSError, ValueError):
-            skipped.append(item.get("file", ""))
-            continue
-
-        page = Image.new("RGB", PRESENTATION_PDF_SIZE, "white")
-        draw = ImageDraw.Draw(page)
-        caption_y = page_h - margin - 45
-        box_w = page_w - 2 * margin
-        box_h = caption_y - margin - 20
-        scale = min(box_w / image.width, box_h / image.height, 1.0)
-        size = (max(1, round(image.width * scale)),
-                max(1, round(image.height * scale)))
-        if size != image.size:
-            image = image.resize(size, Image.Resampling.LANCZOS)
-        x = (page_w - image.width) // 2
-        y = margin + (box_h - image.height) // 2
-        page.paste(image, (x, y))
-
-        row = by_file.get((item.get("file") or "").strip(), {})
-        shot = (row.get("shot_number") or "").strip()
-        scene = (row.get("scene_number") or "").strip()
-        label = " / ".join(value for value in (shot, scene) if value)
-        caption = (item.get("caption") or "").strip()
-        if label:
-            draw.text((margin, caption_y), label, font=bold, fill="black")
-            label_w = draw.textbbox((0, 0), label, font=bold)[2]
-            if caption:
-                _presentation_text(draw, (margin + label_w + 18, caption_y),
-                                   caption, font, "black", box_w - label_w - 18)
-        elif caption:
-            _presentation_text(draw, (margin, caption_y), caption, font,
-                               "black", box_w)
-        pages.append(page)
-
-    if not pages:
-        raise ApiError("Nothing to export", 400)
-
-    title_page = Image.new("RGB", PRESENTATION_PDF_SIZE, "white")
-    draw = ImageDraw.Draw(title_page)
-    name = str(presentation.get("name") or "Presentation")
-    title_box = draw.textbbox((0, 0), name, font=title_font)
-    draw.text(((page_w - (title_box[2] - title_box[0])) // 2,
-               (page_h - title_box[3] - 35) // 2), name,
-              font=title_font, fill="black")
-    count = "%d item%s" % (len(pages), "" if len(pages) == 1 else "s")
-    count_box = draw.textbbox((0, 0), count, font=small_font)
-    draw.text(((page_w - (count_box[2] - count_box[0])) // 2,
-               (page_h + 55) // 2), count, font=small_font, fill="black")
-    pages.insert(0, title_page)
-
-    export_dir = os.path.join(project_dir(active_project().get("name", "the-waif")),
-                              "exports")
+    project = active_project().get("name", "the-waif")
+    export_dir = os.path.join(project_dir(project), "exports")
     os.makedirs(export_dir, exist_ok=True)
-    slug = _slug(name) or "presentation"
-    filename = "%s-%s.pdf" % (slug, time.strftime("%Y%m%d-%H%M%S"))
+    name = str(presentation.get("name") or "Presentation")
+    filename, f = _open_unique(export_dir, "%s-%s" % (
+        (_slug(name)[:80].rstrip("_") or "presentation"),
+        time.strftime("%Y%m%d-%H%M%S")), ".pdf")
     path = os.path.join(export_dir, filename)
-    pages[0].save(path, "PDF", save_all=True, append_images=pages[1:],
-                  resolution=PRESENTATION_PDF_DPI)
+    skipped, item_pages = [], []
+    try:
+        with f:
+            writer = StreamingPdfWriter(f, PRESENTATION_PDF_DPI)
+            for item in presentation["items"]:
+                filepath = presentation_image_path(item)
+                if not filepath:
+                    skipped.append(item.get("file", ""))
+                    continue
+                try:
+                    with Image.open(filepath) as source:
+                        rgba = source.convert("RGBA")
+                    image = Image.new("RGB", rgba.size, "white")
+                    image.paste(rgba, mask=rgba.getchannel("A"))
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    skipped.append(item.get("file", ""))
+                    continue
+                page, texts = render_presentation_page(
+                    image, presentation_item_label(item, by_file),
+                    (item.get("caption") or "").strip(), fonts)
+                item_pages.append(writer.add_page(page, texts))
+            if not item_pages:
+                raise ApiError("Nothing to export", 400)
+            # The title page is written last (it needs the final count) but
+            # placed first in the reading order.
+            n = len(item_pages)
+            subtitle = "%d item%s · %s · %s" % (n, "" if n == 1 else "s", project,
+                                                time.strftime("%d %b %Y"))
+            title = writer.add_page(*render_presentation_title(name, subtitle, fonts))
+            writer.finish([title] + item_pages)
+    except BaseException:
+        os.unlink(path)
+        raise
     return filename, skipped
 
 
@@ -4881,6 +5266,7 @@ class Handler(BaseHTTPRequestHandler):
             dest_rel = "%s_%d%s" % (base, n, ext)
             dest = os.path.join(rd, dest_rel)
         os.replace(filepath, dest)
+        repoint_presentation_ref(rel, dest_rel)
         return dest_rel
 
     def api_ref_archive(self, data):
@@ -4927,6 +5313,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("A file with that name already exists in " + category, 409)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         os.replace(filepath, dest)
+        repoint_presentation_ref(rel, dest_rel)
         cats = known_categories()
         if category not in cats:
             save_categories(cats + [category])

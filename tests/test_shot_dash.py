@@ -7,6 +7,7 @@ socket.
 
 import base64
 import csv
+import io
 import os
 import json
 import threading
@@ -2516,7 +2517,7 @@ def test_presentations_ids_duplicates_and_partial_reorder(presentations_project)
     pres = presentation_post(handler, "add", id=pid, files=["a", "b", "a", "c", "d"], kind="ref")["presentation"]
     assert [i["file"] for i in pres["items"]] == ["a", "b", "c", "d"]
     assert all(i["kind"] == "ref" for i in pres["items"])
-    pres = presentation_post(handler, "reorder", id=pid, order=["c", "c", "unknown"])["presentation"]
+    pres = presentation_post(handler, "reorder", id=pid, order=["c", "c", "unknown"], kind="ref")["presentation"]
     assert [i["file"] for i in pres["items"]] == ["c", "a", "b", "d"]
 
 
@@ -2528,6 +2529,40 @@ def test_presentations_dedupe_is_keyed_by_file_and_kind(presentations_project):
     assert [(item["file"], item["kind"]) for item in pres["items"]] == [
         ("shared.png", "frame"), ("shared.png", "ref")]
     assert presentation_post(handler, "add", id=pid, files=["shared.png"], kind="ref")["presentation"]["items"] == pres["items"]
+
+
+def test_presentations_same_file_different_kind_are_separate_items(presentations_project):
+    handler, _ = presentations_project
+    pid = presentation_post(handler, name="Deck")["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["dup.png", "other.png"])
+    presentation_post(handler, "add", id=pid, files=["dup.png"], kind="ref")
+    pres = presentation_post(handler, "caption", id=pid, file="dup.png", kind="ref",
+                             caption="Ref caption")["presentation"]
+    assert [(i["file"], i["kind"], i["caption"]) for i in pres["items"]] == [
+        ("dup.png", "frame", ""), ("other.png", "frame", ""), ("dup.png", "ref", "Ref caption")]
+    pres = presentation_post(handler, "reorder", id=pid, order=[
+        {"file": "dup.png", "kind": "ref"}, "other.png"])["presentation"]
+    assert [(i["file"], i["kind"]) for i in pres["items"]] == [
+        ("dup.png", "ref"), ("other.png", "frame"), ("dup.png", "frame")]
+    pres = presentation_post(handler, "remove", id=pid, file="dup.png")["presentation"]
+    assert [(i["file"], i["kind"]) for i in pres["items"]] == [
+        ("dup.png", "ref"), ("other.png", "frame")]
+
+
+@pytest.mark.parametrize("action,data", [
+    ("add", {"files": ["a.png"], "kind": "bogus"}),
+    ("remove", {"file": "a.png", "kind": "bogus"}),
+    ("caption", {"file": "a.png", "kind": ""}),
+    ("reorder", {"order": [{"file": "a.png", "kind": "bogus"}]}),
+])
+def test_presentations_reject_unknown_kind(presentations_project, action, data):
+    handler, path = presentations_project
+    pid = presentation_post(handler, name="Name")["presentation"]["id"]
+    before = path.read_bytes()
+    with pytest.raises(shot_dash.ApiError, match="^Kind must be one of") as exc:
+        presentation_post(handler, action, id=pid, **data)
+    assert exc.value.status == 400
+    assert path.read_bytes() == before
 
 
 def test_presentations_concurrent_writes(presentations_project):
@@ -2672,3 +2707,162 @@ def test_presentation_pdf_get_rejects_traversal(presentations_project):
     with pytest.raises(shot_dash.ApiError) as exc:
         handler._route_get()
     assert exc.value.status == 400
+
+
+def _pdf_page_count(path):
+    data = path.read_bytes()
+    return data.count(b"/Type /Page ") + data.count(b"/Type /Page>>")
+
+
+def test_presentation_pdf_long_caption_and_title_fit_on_page(
+    presentations_project, tmp_path
+):
+    from PIL import Image, ImageDraw
+
+    handler, _ = presentations_project
+    Image.new("RGB", (1600, 900), "red").save(tmp_path / "first" / "frames" / "wide.png")
+    pid = presentation_post(handler, name="Very long title " * 20)["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["wide.png"])
+    presentation_post(handler, "caption", id=pid, file="wide.png",
+                      caption="A long caption that keeps going. " * 60)
+    result = shot_dash.Handler.POST_ROUTES["/api/presentations/export"](handler, {"id": pid})
+    assert _pdf_page_count(tmp_path / "first" / result["pdf"]) == 2
+
+    draw = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    font = shot_dash.presentation_font(25)
+    lines = shot_dash._wrap_text(draw, "word " * 500, font, 600, 4)
+    assert len(lines) == 4 and lines[-1].endswith("…")
+    assert all(shot_dash._text_width(draw, line, font) <= 600 for line in lines)
+    long_word = shot_dash._wrap_text(draw, "x" * 400, font, 300, 10)
+    assert all(shot_dash._text_width(draw, line, font) <= 300 for line in long_word)
+
+
+def test_presentation_pdf_export_without_system_fonts(
+    presentations_project, tmp_path, monkeypatch
+):
+    from PIL import Image
+
+    handler, _ = presentations_project
+    monkeypatch.setattr(shot_dash, "PRESENTATION_FONTS", ("/nonexistent/a.ttf",))
+    monkeypatch.setattr(shot_dash, "PRESENTATION_BOLD_FONTS", ("/nonexistent/b.ttf",))
+    Image.new("RGB", (100, 100), "green").save(tmp_path / "first" / "frames" / "ok.png")
+    pid = presentation_post(handler, name="Deck")["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["ok.png"])
+    presentation_post(handler, "caption", id=pid, file="ok.png", caption="Caption")
+    result = shot_dash.Handler.POST_ROUTES["/api/presentations/export"](handler, {"id": pid})
+    assert _pdf_page_count(tmp_path / "first" / result["pdf"]) == 2
+
+
+def test_presentation_pdf_exports_never_overwrite(presentations_project, tmp_path, monkeypatch):
+    from PIL import Image
+
+    handler, _ = presentations_project
+    monkeypatch.setattr(shot_dash.time, "strftime", lambda fmt, *a: "20260101-000000")
+    Image.new("RGB", (100, 100), "green").save(tmp_path / "first" / "frames" / "ok.png")
+    pid = presentation_post(handler, name="Deck")["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["ok.png"])
+    export = shot_dash.Handler.POST_ROUTES["/api/presentations/export"]
+    names = [export(handler, {"id": pid})["pdf"] for _ in range(3)]
+    assert names == ["exports/Deck-20260101-000000.pdf", "exports/Deck-20260101-000000-2.pdf",
+                     "exports/Deck-20260101-000000-3.pdf"]
+
+
+def test_presentation_pdf_nothing_to_export_leaves_no_file(presentations_project, tmp_path):
+    handler, _ = presentations_project
+    pid = presentation_post(handler, name="Deck")["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["missing.png"])
+    with pytest.raises(shot_dash.ApiError, match="^Nothing to export$"):
+        shot_dash.Handler.POST_ROUTES["/api/presentations/export"](handler, {"id": pid})
+    assert list((tmp_path / "first" / "exports").glob("*.pdf")) == []
+
+
+def test_presentation_item_labels():
+    by_file = {"f.png": {"scene_number": "7", "shot_number": "2"}}
+    label = shot_dash.presentation_item_label
+    assert label({"file": "f.png", "kind": "frame"}, by_file) == "Scene 7 · Shot 2"
+    assert label({"file": "f.png", "kind": "ref"}, by_file) == "f.png"
+    assert label({"file": "chars/joe.png", "kind": "ref"}, by_file) == "joe.png"
+    assert label({"file": "unknown.png"}, by_file) == "unknown.png"
+
+
+def test_moving_a_ref_repoints_presentations(presentations_project, tmp_path):
+    from PIL import Image
+
+    handler, path = presentations_project
+    refs = tmp_path / "first" / "refs"
+    (refs / "characters").mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (10, 10)).save(refs / "characters" / "joe.png")
+    pid = presentation_post(handler, name="Deck")["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["characters/joe.png"], kind="ref")
+    presentation_post(handler, "add", id=pid, files=["characters/joe.png"])  # a frame: untouched
+
+    def items():
+        return [(i["file"], i["kind"]) for i in json.loads(path.read_text())["presentations"][0]["items"]]
+
+    shot_dash.Handler.api_ref_move(handler, {"file": "characters/joe.png", "category": "leads"})
+    assert items() == [("leads/joe.png", "ref"), ("characters/joe.png", "frame")]
+    shot_dash.Handler.api_ref_archive(handler, {"file": "leads/joe.png"})
+    assert items() == [("_archive/leads/joe.png", "ref"), ("characters/joe.png", "frame")]
+    shot_dash.Handler.api_ref_restore(handler, {"file": "_archive/leads/joe.png"})
+    assert items() == [("leads/joe.png", "ref"), ("characters/joe.png", "frame")]
+
+
+def test_ref_move_survives_corrupt_presentations_store(presentations_project, tmp_path):
+    from PIL import Image
+
+    handler, path = presentations_project
+    refs = tmp_path / "first" / "refs"
+    (refs / "a").mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (10, 10)).save(refs / "a" / "x.png")
+    path.write_text("{bad")
+    shot_dash.Handler.api_ref_move(handler, {"file": "a/x.png", "category": "b"})
+    assert (refs / "b" / "x.png").is_file()
+    assert path.read_text() == "{bad"
+
+
+def test_glyphless_font_is_valid_truetype():
+    from PIL import ImageFont
+    ttf = shot_dash._glyphless_ttf()
+    font = ImageFont.truetype(io.BytesIO(ttf), 20)
+    assert font.getlength("abc") == 30  # every char is the blank 500-unit glyph
+
+
+def test_presentation_pdf_has_searchable_text_in_any_script(
+    presentations_project, tmp_path
+):
+    import shutil
+    import subprocess
+    from PIL import Image
+
+    handler, _ = presentations_project
+    Image.new("RGB", (100, 100), "green").save(tmp_path / "first" / "frames" / "ok.png")
+    pid = presentation_post(handler, name="Обзор 第一幕")["presentation"]["id"]
+    presentation_post(handler, "add", id=pid, files=["ok.png"])
+    presentation_post(handler, "caption", id=pid, file="ok.png", caption="Кадр — 日本語 🎬")
+    result = shot_dash.Handler.POST_ROUTES["/api/presentations/export"](handler, {"id": pid})
+    data = (tmp_path / "first" / result["pdf"]).read_bytes()
+    assert b"3 Tr" in data and b"/ToUnicode" in data
+    for ch in "ОК第日🎬":
+        assert ch.encode("utf-16-be").hex().upper().encode() in data
+    if shutil.which("pdftotext"):
+        text = subprocess.run(["pdftotext", str(tmp_path / "first" / result["pdf"]), "-"],
+                              capture_output=True, text=True, check=True).stdout
+        assert "Обзор 第一幕" in text
+        assert "Кадр — 日本語 🎬" in text
+        assert "ok.png" in text
+
+
+def test_font_for_text_falls_back_for_missing_glyphs(monkeypatch):
+    from PIL import ImageFont
+    import glob
+    candidates = [p for p in glob.glob("/usr/share/fonts/**/*", recursive=True)
+                  if p.endswith((".ttf", ".ttc", ".otf"))
+                  and ("wqy" in p or "CJK" in p or "ipa" in p.lower())]
+    if not candidates or not os.path.exists(shot_dash.PRESENTATION_FONTS[0]):
+        pytest.skip("needs DejaVu and a CJK font")
+    monkeypatch.setattr(shot_dash, "PRESENTATION_FALLBACK_FONTS", tuple(candidates))
+    base = ImageFont.truetype(shot_dash.PRESENTATION_FONTS[0], 25)
+    cache = {}
+    assert shot_dash._font_for_text("Plain Latin, Кириллица", base, cache) is base
+    alt = shot_dash._font_for_text("日本語", base, cache)
+    assert alt is not base and alt.path in candidates
