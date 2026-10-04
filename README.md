@@ -108,12 +108,16 @@ shot-dash/
 ├── index.html            # ~3,824 lines — single-page app (6 script blocks, shared scope)
 ├── docs/
 │   └── screenshots/      # Documentation screenshots
+├── storyboard_shots.csv  # Example storyboard CSV (default for a fresh clone)
 ├── projects/             # Per-project data
 │   └── the-waif/         # Example project
 │       ├── project.json
 │       ├── hero_assets.json    # 131 hero entries with descriptions
-│       ├── storyboard_shots.csv
-│       └── shotlist.csv
+│       ├── shotlist.csv
+│       ├── frames/             # Generated storyboard frames (created on first run)
+│       ├── refs/               # Reference images (created on first run)
+│       ├── presentations.json  # Presentation decks
+│       └── exports/            # Exported presentation PDFs
 ├── backups/              # Auto-backups (shotlist every 10 min; CSV before each write)
 └── .env                  # OpenAI API key (optional)
 ```
