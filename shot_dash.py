@@ -5656,6 +5656,31 @@ class Handler(BaseHTTPRequestHandler):
             write_csv(rows, fieldnames)
         self._json({"ok": True})
 
+    def api_shot_numbers(self, data):
+        """Set shot_number on rows by CSV index — the exact undo of a
+        reorder. Each item is {row_index, output_file, shot_number}; the
+        output_file must still match the row at that index, otherwise the
+        board changed since the snapshot and nothing is written (409)."""
+        items = data.get("items")
+        if not isinstance(items, list) or not items:
+            raise ApiError("Missing items")
+        with CSV_LOCK:
+            rows, fieldnames = read_csv()
+            updates = []
+            for item in items:
+                if not isinstance(item, dict):
+                    raise ApiError("Each item must be an object")
+                idx = item.get("row_index")
+                if not isinstance(idx, int) or not 0 <= idx < len(rows):
+                    raise ApiError("Row index out of range")
+                if (rows[idx].get("output_file") or "") != (item.get("output_file") or ""):
+                    raise ApiError("The board changed since then — can't undo safely", 409)
+                updates.append((rows[idx], str(item.get("shot_number") or "")))
+            for row, number in updates:
+                row["shot_number"] = number
+            write_csv(rows, fieldnames)
+        self._json({"ok": True, "updated": len(updates)})
+
     def api_create(self, data):
         with CSV_LOCK:
             rows, fieldnames = read_csv()
@@ -7109,6 +7134,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 Handler.POST_ROUTES = {
+    "/api/shot_numbers": Handler.api_shot_numbers,
     "/api/screenplay/preview": Handler.api_screenplay_preview,
     "/api/screenplay/import": Handler.api_screenplay_import,
     "/api/screenplay/setups": Handler.api_screenplay_setups,
