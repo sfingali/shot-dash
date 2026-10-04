@@ -56,6 +56,7 @@ Custodian notes (read before editing):
 
 import base64
 import csv
+import glob
 import io
 import json
 import math
@@ -3290,6 +3291,20 @@ def merge_unnumbered_headings(scenes):
 TOOLKIT_FORMATS = (".fadein", ".pdf")
 
 
+def ensure_toolkit_path():
+    """Make the open-fdx-toolkit parsers importable when they aren't already.
+
+    This app runs inside a venv that excludes system site-packages, so the
+    toolkit (and pymupdf for PDFs) can be installed outside it. Candidates are
+    appended, never prepended, so the app's own packages always win.
+    """
+    candidates = [os.environ.get("SHOTDASH_LIB_PATH"), os.path.join(SCRIPT_DIR, "lib")]
+    candidates += glob.glob(os.path.expanduser("~/.local/lib/python*/site-packages"))
+    for path in candidates:
+        if path and os.path.isdir(path) and path not in sys.path:
+            sys.path.append(path)
+
+
 def toolkit_to_fdx_text(filename, content):
     """Final Draft XML for formats this app can't read on its own.
 
@@ -3298,6 +3313,7 @@ def toolkit_to_fdx_text(filename, content):
     identical to a .fdx upload — same numbering, slugline and character
     handling as everything else.
     """
+    ensure_toolkit_path()
     try:
         from script_cli import parse_any
         from fdx_builder import FDXDocument, scene_from_parsed
