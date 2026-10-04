@@ -1120,8 +1120,8 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 <h3>Screenplay</h3>
 <div class="sp-current" id="spCurrent"></div>
 <div class="field"><label for="spFile">Import a new draft</label>
-  <input type="file" id="spFile" accept=".fdx,.fountain">
-  <div class="hint">From Fade In: File &rsaquo; Export &rsaquo; Final Draft (.fdx), with scene numbers on. Fountain (.fountain) also works.</div>
+  <input type="file" id="spFile" accept=".fdx,.fountain,.fadein,.pdf">
+  <div class="hint">Fade In project (<span class="mono">.fadein</span>), Final Draft export (<span class="mono">.fdx</span>, File &rsaquo; Export &rsaquo; Final Draft, scene numbers on), a PDF export, or Fountain (<span class="mono">.fountain</span>).</div>
   <div class="err" id="spErr"></div>
 </div>
 <div class="sp-preview" id="spPreview"></div>
@@ -4958,6 +4958,14 @@ function renderScreenplayPreview(p){
       esc(idList(orphan.map(([sc]) => sc), 12)) + ') keep their current text.' : '') + '</div>');
   $('spPreview').innerHTML = rows.join('');
 }
+function fileB64(file){
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+    reader.onerror = () => reject(new Error('Could not read ' + (file.name || 'the file')));
+    reader.readAsDataURL(file);
+  });
+}
 $('spFile').addEventListener('change', async () => {
   const file = $('spFile').files[0];
   S.screenplayUpload = null;
@@ -4967,8 +4975,9 @@ $('spFile').addEventListener('change', async () => {
   $('spRefreshField').style.display = 'none';
   if (!file) return;
   try {
-    const content = await file.text();
-    const upload = {filename: file.name, content};
+    const binary = /\.(fadein|pdf)$/i.test(file.name || '');
+    const content = binary ? await fileB64(file) : await file.text();
+    const upload = binary ? {filename: file.name, content, binary: true} : {filename: file.name, content};
     $('spPreview').innerHTML = '<div class="sp-note">Reading ' + esc(file.name) + '…</div>';
     const p = await api('api/screenplay/preview', upload);
     S.screenplayUpload = upload;

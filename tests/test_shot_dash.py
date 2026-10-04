@@ -2954,7 +2954,8 @@ def test_unnumbered_script_is_numbered_in_order():
 
 
 @pytest.mark.parametrize("filename,content,message", [
-    ("x.pdf", "whatever", "Upload a Final Draft"),
+    ("x.pdf", "whatever", "Could not read x.pdf"),
+    ("x.docx", "whatever", "Upload a Fade In project"),
     ("x.fdx", "<FinalDraft><Content/></FinalDraft>", "No scenes found"),
     ("x.fdx", "<html/>", "Not a Final Draft"),
     ("x.fdx", "not xml", "Not a valid Final Draft"),
@@ -3170,3 +3171,96 @@ def test_create_setups_validation(screenplay_project, data, message):
     with pytest.raises(shot_dash.ApiError, match=message):
         shot_dash.Handler.POST_ROUTES["/api/screenplay/setups/create"](handler, data)
     assert (project / "shots.csv").read_bytes() == before
+
+
+# ---- Fade In (.fadein) and PDF imports -----------------------------------
+# Fixtures are built here from invented scenes, never from a real draft, so
+# no screenplay text lives in this repository.
+
+def _synthetic_scenes(count=4, start=1):
+    fdx_parser = pytest.importorskip("fdx_parser")
+    out = []
+    for i in range(count):
+        n = start + i
+        out.append(fdx_parser.ParsedScene(
+            scene_number=str(n), scene_number_source="script",
+            # Fade In keeps its own casing; the import must tidy it up.
+            slugline="int. sample room %d - day" % n,
+            interior_exterior="INT", location="SAMPLE ROOM %d" % n, set_name="",
+            time_of_day="DAY",
+            body_lines=["Alex waits by the window.", "", "ALEX", "We should go."],
+            characters=["ALEX"]))
+    return out
+
+
+def test_parse_fadein_upload_reads_the_project_file():
+    fadein_builder = pytest.importorskip("fadein_builder")
+    data = fadein_builder.build_fadein(_synthetic_scenes(),
+                                       title_page={"Title": "Sample"})
+    scenes = shot_dash.parse_screenplay_file("sample.fadein", data)
+    assert [s["number"] for s in scenes] == ["1", "2", "3", "4"]
+    assert [s["slugline"] for s in scenes] == [
+        "INT. SAMPLE ROOM %d - DAY" % n for n in (1, 2, 3, 4)]
+    assert (scenes[0]["ie"], scenes[0]["location"], scenes[0]["time"]) == \
+        ("INT", "SAMPLE ROOM 1", "Day")
+    assert "We should go." in scenes[0]["text"]
+
+
+def test_parse_pdf_upload_reads_a_pdf_export(tmp_path):
+    pytest.importorskip("reportlab")
+    pdf_export = pytest.importorskip("pdf_export")
+    path = tmp_path / "sample.pdf"
+    pdf_export.write_pdf(str(path), _synthetic_scenes(), title="Sample")
+    scenes = shot_dash.parse_screenplay_file("sample.pdf", path.read_bytes())
+    assert [s["number"] for s in scenes] == ["1", "2", "3", "4"]
+    assert [s["slugline"] for s in scenes] == [
+        "INT. SAMPLE ROOM %d - DAY" % n for n in (1, 2, 3, 4)]
+
+
+def test_binary_screenplay_upload_decodes_base64():
+    fadein_builder = pytest.importorskip("fadein_builder")
+    data = fadein_builder.build_fadein(_synthetic_scenes(2))
+    name, content = shot_dash.Handler._screenplay_upload(
+        {"filename": "sample.fadein", "content": base64.b64encode(data).decode(),
+         "binary": True})
+    assert name == "sample.fadein" and content == data
+    assert len(shot_dash.parse_screenplay_file(name, content)) == 2
+
+    # text formats keep the plain-text path
+    name, content = shot_dash.Handler._screenplay_upload(
+        {"filename": "a.fountain", "content": "INT. ROOM - DAY\n\nAlex waits.\n"})
+    assert isinstance(content, str)
+
+
+@pytest.mark.parametrize("data,message", [
+    ({"filename": "x.pdf", "content": "not base64!!", "binary": True},
+     "Could not read the uploaded file"),
+    ({"filename": "x.pdf", "content": "", "binary": True}, "The file is empty"),
+    ({"filename": "x.fdx", "content": "   "}, "The file is empty"),
+    ({"filename": "", "content": "x"}, "Missing filename"),
+])
+def test_screenplay_upload_rejects_bad_payloads(data, message):
+    with pytest.raises(shot_dash.ApiError, match=message):
+        shot_dash.Handler._screenplay_upload(data)
+
+
+def test_screenplay_import_route_accepts_a_fadein_upload(screenplay_project):
+    fadein_builder = pytest.importorskip("fadein_builder")
+    handler, project, _ = screenplay_project
+    # scene 11 is the one the fixture board has rows for
+    data = fadein_builder.build_fadein(_synthetic_scenes(2, start=11))
+    result = shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
+        handler, {"filename": "sample.fadein",
+                  "content": base64.b64encode(data).decode(), "binary": True})
+    assert result["scene_count"] == 2
+    assert result["shots"] == {"text": 2, "location": 1, "location_kept": 1}
+    rows, _ = shot_dash.read_csv()
+    by_file = {r["output_file"]: r for r in rows}
+    assert by_file["a.png"]["fountain_text"].startswith("Alex waits by the window.")
+    assert by_file["a.png"]["location"] == "INT. SAMPLE ROOM 11 - DAY"  # followed the draft
+    assert by_file["b.png"]["location"] == "Motel Room (custom)"  # hand-edited: kept
+    assert by_file["c.png"]["fountain_text"] == "old text"        # scene not in draft
+    # the raw upload is archived with its own extension, byte-for-byte
+    drafts = list((project / "screenplay" / "drafts").glob("*.fadein"))
+    assert len(drafts) == 1 and drafts[0].read_bytes() == data
+
