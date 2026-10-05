@@ -3017,7 +3017,12 @@ def test_screenplay_import_refreshes_board_and_becomes_canon(screenplay_project)
     assert by_file["a.png"]["location"] == "INT. MOTEL ROOM -- DAY"       # followed the draft
     assert by_file["b.png"]["location"] == "Motel Room (custom)"         # hand-edited: kept
     assert by_file["c.png"]["fountain_text"] == "old text"               # scene not in draft
-    assert all(r["prompt"] == "keep me" and r["status"] == "approved" for r in rows)
+    assert all(r["prompt"] == "keep me" for r in rows)
+    # scene 99 was in the board's previous draft and isn't in this one: cut
+    assert {r["output_file"]: r["status"] for r in rows} == {
+        "a.png": "approved", "b.png": "approved", "c.png": "archived"}
+    assert by_file["c.png"]["archived_by"] == "draft:" + shot_dash.load_screenplay()["draft"]
+    assert result["cut_archived"] == 1 and result["cut_restored"] == 0
     excerpt = shot_dash.read_shotlist()[0]
     assert excerpt["Fountain Excerpt"].startswith("BEN wakes.")
     assert excerpt["Length(8ths)"] == "4"
@@ -3569,3 +3574,58 @@ def test_toolkit_formats_keep_unnumbered_scenes_unnumbered(monkeypatch):
                                    Parsed("2", "auto", "ext. b - night")]
     scenes = shot_dash.parse_screenplay_file("draft.fadein", b"ignored")
     assert [(s["number"], s["number_source"]) for s in scenes] == [("1", "auto"), ("2", "auto")]
+
+
+def test_cut_scenes_archive_and_come_back(screenplay_project, monkeypatch):
+    handler, project, old = screenplay_project
+    real_scene_map = shot_dash.current_scene_map
+    monkeypatch.setattr(shot_dash, "current_scene_map", lambda: old)   # 11 and 99 in the old draft
+    route = shot_dash.Handler.POST_ROUTES["/api/screenplay/import"]
+    preview = shot_dash.Handler.POST_ROUTES["/api/screenplay/preview"](
+        handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
+    assert preview["cut_archive_allowed"] is True
+    assert preview["cut_storyboards"] == {"99": 1} and preview["restored_storyboards"] == {}
+    assert route(handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})["cut_archived"] == 1
+    status = lambda: {r["output_file"]: r["status"] for r in shot_dash.read_csv()[0]}
+    assert status()["c.png"] == "archived"
+    # a later draft brings scene 99 back: its storyboard returns
+    back = SAMPLE_FDX.replace('Number="12A"', 'Number="99"')
+    monkeypatch.setattr(shot_dash, "current_scene_map", real_scene_map)
+    p2 = shot_dash.Handler.POST_ROUTES["/api/screenplay/preview"](
+        handler, {"filename": "Waif v2.fdx", "content": back})
+    assert p2["restored_storyboards"] == {"99": 1}
+    r2 = route(handler, {"filename": "Waif v2.fdx", "content": back})
+    assert r2["cut_restored"] == 1
+    row = next(r for r in shot_dash.read_csv()[0] if r["output_file"] == "c.png")
+    assert row["status"] == "pending" and row["archived_by"] == ""
+
+
+def test_hand_archived_storyboards_are_never_restored_by_a_draft(screenplay_project, monkeypatch):
+    handler, project, old = screenplay_project
+    shot_dash.Handler.api_archive(handler, {"output_file": "c.png"})
+    route = shot_dash.Handler.POST_ROUTES["/api/screenplay/import"]
+    back = SAMPLE_FDX.replace('Number="12A"', 'Number="99"')
+    assert route(handler, {"filename": "Waif.fdx", "content": back})["cut_restored"] == 0
+    assert next(r for r in shot_dash.read_csv()[0] if r["output_file"] == "c.png")["status"] == "archived"
+
+
+def test_unnumbered_drafts_never_archive(screenplay_project, monkeypatch):
+    handler, project, old = screenplay_project
+    monkeypatch.setattr(shot_dash, "current_scene_map", lambda: old)
+    unnumbered = "INT. A - DAY\n\nOne.\n\nEXT. B - NIGHT\n\nTwo.\n"
+    p = shot_dash.Handler.POST_ROUTES["/api/screenplay/preview"](
+        handler, {"filename": "x.fountain", "content": unnumbered})
+    assert p["cut_archive_allowed"] is False
+    r = shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
+        handler, {"filename": "x.fountain", "content": unnumbered})
+    assert r["cut_archived"] == 0 and "without script numbers" in r["cut_archive_skipped"]
+    assert "archived" not in {x["status"] for x in shot_dash.read_csv()[0]}
+
+
+def test_archive_cut_can_be_turned_off(screenplay_project, monkeypatch):
+    handler, project, old = screenplay_project
+    monkeypatch.setattr(shot_dash, "current_scene_map", lambda: old)
+    r = shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
+        handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX, "archive_cut": False})
+    assert r["cut_archived"] == 0
+    assert "archived" not in {x["status"] for x in shot_dash.read_csv()[0]}
