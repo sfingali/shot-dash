@@ -326,6 +326,7 @@ class ShotDash:
             raise ShotDashError("Preview this exact file first (shotdash_screenplay_preview); "
                                 "it changed or wasn't previewed in this session")
         body["refresh"] = args.get("refresh", True) is not False
+        body["archive_cut"] = args.get("archive_cut_scenes", body["refresh"]) is not False
         result = self.api.post("api/screenplay/import", body, timeout=300)
         self.previewed.pop(token, None)
         return result
@@ -488,10 +489,16 @@ class ShotDash:
              self.screenplay_preview, required=("path",), idempotent=True)
         tool("shotdash_screenplay_import", "Import a screenplay draft",
              "Make a previewed file the project's screenplay. Existing storyboards keep images, "
-             "prompts and shot numbers; their scene text follows the draft (refresh=true). "
+             "prompts and shot numbers; their scene text follows the draft (refresh=true), "
+             "and storyboards on scenes the draft cut are archived (undoable). "
              "Needs the preview_token from shotdash_screenplay_preview for the unchanged file.",
              {"path": {"type": "string"}, "preview_token": {"type": "string"},
-              "refresh": {"type": "boolean"}},
+              "refresh": {"type": "boolean"},
+              "archive_cut_scenes": {"type": "boolean", "description":
+                  "Archive storyboards whose scene the new draft cut, and restore ones an "
+                  "earlier draft archived when their scene is back (default: same as "
+                  "refresh). Only happens when every scene has a script number; the "
+                  "preview's cut_storyboards / restored_storyboards say what will change."}},
              self.screenplay_import, required=("path", "preview_token"), read=False)
         tool("shotdash_suggest_setups", "Suggest setups",
              "AI breaks one scene into the camera setups it needs (about a cent), with framing, "
