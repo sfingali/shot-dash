@@ -129,6 +129,29 @@ shot-dash/
 └── .env                  # OpenAI API key (optional)
 ```
 
+## Agents (MCP)
+
+`shotdash_mcp.py` is an MCP server so an agent (Hermes, Claude Desktop, Claude Code) can work with a running Shot Dash. It talks only to Shot Dash's HTTP API, never to the project files, and has no dependencies beyond Python 3.
+
+Hermes Agent — add to `~/.hermes/config.yaml`:
+
+```yaml
+mcp_servers:
+  shotdash:
+    command: "python3"
+    args: ["/path/to/shot-dash/shotdash_mcp.py", "--url", "http://127.0.0.1:8090"]
+```
+
+Tools: board summary, list/get storyboards, list scenes, screenplay status/preview/import, suggest/add setups, edit a field, reorder within a scene, archive/restore, and render.
+
+Guardrails are enforced by the server, not left to the agent:
+- **Screenplay import** only for a file previewed in the same session and unchanged since.
+- **Setups** are added as pending storyboards; nothing renders.
+- **Rendering** is a dry run (count + estimated cost) unless `dry_run=false` and `budget_usd` covers the estimate; at most 25 per call (`--max-generate`).
+- **No deletes** — archive is the only removal and it's undoable. Shot numbers and file names can't be edited.
+
+`--read-only` exposes only the read tools (render stays dry-run only). Point `--url` at another instance (e.g. `:8091`) to drive it instead.
+
 ## Keyboard Shortcuts
 
 | Key | Action |
