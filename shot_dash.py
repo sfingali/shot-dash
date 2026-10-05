@@ -712,6 +712,30 @@ BACKUP_KEEP = 200  # snapshots kept per project
 
 HOUSE_STYLE = ("Desaturated palette, cool shadows. Photorealistic cinematic "
                "still from an indie horror film. Scope 2.39:1.")
+# The project's look and frame shape, editable per project (Project look…).
+# A project that hasn't set them keeps the original house style.
+LEGACY_LOOK = ("Desaturated palette, cool shadows. Photorealistic cinematic "
+               "still from an indie horror film.")
+DEFAULT_ASPECT = "2.39:1"
+PROJECT_SETTING_KEYS = ("quality", "model", "file_prefix", "canon_dir",
+                        "look", "aspect_ratio")
+_SCOPE_RATIOS = ("2.39:1", "2.40:1", "2.35:1", "2.388:1")
+
+
+def project_look():
+    return (active_project().get("look") or "").strip() or LEGACY_LOOK
+
+
+def project_aspect():
+    return (active_project().get("aspect_ratio") or "").strip() or DEFAULT_ASPECT
+
+
+def style_suffix(aspect=None):
+    """Look + frame shape + the no-text guard that ends every frame prompt."""
+    aspect = (aspect or "").strip() or project_aspect()
+    look = project_look().rstrip(". ")
+    shape = ("Scope " if aspect in _SCOPE_RATIOS else "Aspect ratio ") + aspect
+    return "%s. %s. No text, no watermark, no logos." % (look, shape)
 
 EDIT_SUFFIX = (". Keep everything else the same: composition, lighting, "
                "palette, mood. Photorealistic cinematic still from an indie "
@@ -1007,6 +1031,10 @@ def load_project(name):
         ensure_ref_categories()
     except Exception as e:
         print("Warning: category pre-population failed: %s" % e)
+    try:
+        ensure_board_invariants()
+    except Exception as e:
+        print("Warning: could not check the board: %s" % e)
     save_active_name(name)
     return settings
 
@@ -2266,7 +2294,7 @@ CSV_COLUMNS = [
     "characters", "location", "generation_method", "iteration_count",
     "source_frame", "estimated_cost", "prompt", "output_file", "status",
     "created_at", "endpoint", "version_history", "hero_tags", "shotlist_ref",
-    "carry_over",
+    "carry_over", "scene_order",
 ]
 
 
@@ -2415,6 +2443,11 @@ def _write_csv_file(path, rows, fieldnames):
 
 def write_csv(rows, fieldnames):
     # REQUIRES: CSV_LOCK held by caller.
+    # Last line of defence for the identity invariant: whatever path wrote
+    # it, a repeated output_file is split (with its own copy of the image)
+    # before it reaches disk.
+    for old, new in fix_duplicate_files(rows):
+        print("Duplicate output_file %s: second row renamed to %s" % (old, new))
     _write_csv_file(csv_path(), rows, fieldnames)
 
 
@@ -2425,6 +2458,183 @@ def csv_bytes(rows, fieldnames):
     w.writeheader()
     w.writerows(rows)
     return buf.getvalue().encode()
+
+
+# -- Board identity and order ----------------------------------------------------
+# shot_number is a storyboard's permanent, cumulative ID: unique across the
+# board, assigned once (max + 1) and never renumbered or reused. The board is
+# shown in screenplay scene order, then by scene_order within each scene;
+# reordering only ever rewrites scene_order inside one scene. output_file is
+# a row's identity key and must be unique (blank is allowed).
+def _num(v, default=None):
+    try:
+        return float(str(v).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+SHOT_STATUSES = ("pending", "generated", "edited", "archived")
+RETIRED_STATUSES = ("curated", "selected", "approved")
+
+
+def next_shot_number(rows):
+    numbers = [n for n in (_num(r.get("shot_number")) for r in rows) if n is not None]
+    return int(max(numbers, default=0)) + 1
+
+
+def scene_rank_map():
+    """{scene number: position} in screenplay order, if a draft or canon is known."""
+    try:
+        scenes = canon_scenes()
+    except Exception:
+        scenes = []
+    return {str(s["id"]).strip().upper(): i for i, s in enumerate(scenes)}
+
+
+def _natural_scene(sc):
+    m = re.match(r"(\d+)(.*)", sc)
+    return (int(m.group(1)), m.group(2)) if m else (10 ** 9, sc)
+
+
+def scene_sort_key(scene, ranks=None):
+    """Draft scenes by draft position; others just after the nearest draft
+    scene numerically before them (same rule as sceneRank in index.html)."""
+    sc = (scene or "").strip().upper()
+    if not sc:
+        return (10 ** 9, 0, "")
+    ranks = ranks or {}
+    if sc in ranks:
+        return (ranks[sc], 0, "")
+    nat = _natural_scene(sc)
+    after = max((i for k, i in ranks.items() if _natural_scene(k) < nat), default=-1)
+    return (after + 0.5,) + nat
+
+
+def board_sort_key(row, ranks=None, index=0):
+    return (scene_sort_key(row.get("scene_number"), ranks),
+            _num(row.get("scene_order"), 10 ** 9),
+            _num(row.get("shot_number"), 10 ** 9), index)
+
+
+def scene_rows(rows, scene):
+    sc = (scene or "").strip().upper()
+    return [r for r in rows if (r.get("scene_number") or "").strip().upper() == sc]
+
+
+def place_in_scene(rows, row, after=None):
+    """Give row a scene_order in its scene: right after `after` (a row in the
+    same scene), else at the end. Later rows in the scene shift down one."""
+    peers = [r for r in scene_rows(rows, row.get("scene_number")) if r is not row]
+    if after is not None and after in peers:
+        pos = _num(after.get("scene_order"), 0) + 1
+        for r in peers:
+            if _num(r.get("scene_order"), 0) >= pos:
+                r["scene_order"] = "%d" % (_num(r.get("scene_order"), 0) + 1)
+        row["scene_order"] = "%d" % pos
+    else:
+        row["scene_order"] = "%d" % (int(max((_num(r.get("scene_order"), 0) for r in peers),
+                                             default=0)) + 1)
+
+
+def _copy_frame(src_name, new_name):
+    """Copy a frame image to a new name (never move or delete)."""
+    fd = frames_dir()
+    src = safe_path(fd, src_name) or find_in_tree(fd, os.path.basename(src_name))
+    if src and os.path.isfile(src):
+        dest = os.path.join(os.path.dirname(src), os.path.basename(new_name))
+        if not os.path.exists(dest):
+            shutil.copy2(src, dest)
+        return True
+    return False
+
+
+def fix_duplicate_files(rows):
+    """Give every repeat of an output_file its own name and its own copy of
+    the image, so two storyboards never share one identity. The first row
+    keeps the name. Returns [(old, new), ...]."""
+    taken = {(r.get("output_file") or "").strip() for r in rows}
+    seen, fixed = set(), []
+    for r in rows:
+        of = (r.get("output_file") or "").strip()
+        if not of:
+            continue
+        if of not in seen:
+            seen.add(of)
+            continue
+        base, ext = os.path.splitext(of)
+        n = 2
+        while True:
+            new = "%s_dup%d%s" % (base, n, ext)
+            if new not in taken and not os.path.exists(os.path.join(frames_dir(), new)):
+                break
+            n += 1
+        _copy_frame(of, new)
+        r["output_file"] = new
+        taken.add(new)
+        fixed.append((of, new))
+    return fixed
+
+
+def normalize_board(rows):
+    """Bring a board up to the invariants above. Idempotent; returns what it
+    changed. Per scene, scene_order follows the old shot numbers; shot
+    numbers, if not already unique, are renumbered once in board order."""
+    report = {"duplicates": fix_duplicate_files(rows), "renumbered": 0, "ordered": 0,
+              "statuses": 0}
+    # curated / selected / approved were retired: a storyboard is pending
+    # until it has an image, then generated (or edited), or archived.
+    for r in rows:
+        if (r.get("status") or "").strip().lower() in RETIRED_STATUSES:
+            r["status"] = "generated" if frame_exists(r.get("output_file")) else "pending"
+            report["statuses"] += 1
+    by_scene = {}
+    for i, r in enumerate(rows):
+        by_scene.setdefault((r.get("scene_number") or "").strip().upper(), []).append((i, r))
+    for members in by_scene.values():
+        orders = [_num(r.get("scene_order")) for _, r in members]
+        if all(o is not None for o in orders) and len(set(orders)) == len(orders):
+            continue
+        members.sort(key=lambda ir: (_num(ir[1].get("scene_order"), 10 ** 9),
+                                     _num(ir[1].get("shot_number"), 10 ** 9), ir[0]))
+        for pos, (_, r) in enumerate(members, 1):
+            if r.get("scene_order") != str(pos):
+                r["scene_order"] = str(pos)
+                report["ordered"] += 1
+    numbers = [_num(r.get("shot_number")) for r in rows]
+    if rows and (None in numbers or len(set(numbers)) != len(numbers)):
+        ranks = scene_rank_map()
+        ordered = sorted(enumerate(rows), key=lambda ir: board_sort_key(ir[1], ranks, ir[0]))
+        for n, (_, r) in enumerate(ordered, 1):
+            if r.get("shot_number") != str(n):
+                r["shot_number"] = str(n)
+                report["renumbered"] += 1
+    return report
+
+
+def ensure_board_invariants():
+    """Run normalize_board on the active project's CSV. Before the first
+    write that renumbers or renames, the untouched CSV is kept beside it as
+    <name>.before-board-fix-<time>.csv (outside the pruned backup folder)."""
+    with CSV_LOCK:
+        rows, fieldnames = read_csv()
+        if not rows:
+            return None
+        before = [dict(r) for r in rows]
+        report = normalize_board(rows)
+        if rows == before:
+            return report
+        path = csv_path()
+        keep = "%s.before-board-fix-%s.csv" % (os.path.splitext(path)[0],
+                                               time.strftime("%Y%m%d-%H%M%S"))
+        if os.path.exists(path) and (report["renumbered"] or report["duplicates"]):
+            shutil.copy2(path, keep)
+            report["kept"] = keep
+        write_csv(rows, fieldnames)
+    if report["duplicates"] or report["renumbered"]:
+        print("Board fixed: %d duplicate file name(s) %s, %d shot number(s) renumbered%s"
+              % (len(report["duplicates"]), report["duplicates"], report["renumbered"],
+                 " (original kept at %s)" % report["kept"] if report.get("kept") else ""))
+    return report
 
 
 def find_row_by_file(rows, output_file):
@@ -2997,10 +3207,8 @@ def build_new_shot_row(rows, fieldnames, data):
         new_row["model"] = DEFAULT_MODEL
     if not new_row.get("created_at"):
         new_row["created_at"] = time.strftime("%Y-%m-%d")
-    sc = new_row.get("scene_number", "")
-    existing = [safe_int(r.get("shot_number")) for r in rows
-                if r.get("scene_number") == sc]
-    new_row["shot_number"] = str(max(existing) + 1 if existing else 1)
+    # Permanent cumulative ID — see "Board identity and order".
+    new_row["shot_number"] = str(next_shot_number(rows))
     # Uniquify the output filename — duplicate output_files would
     # break file-keyed lookups everywhere else.
     of = (new_row.get("output_file") or "").strip()
@@ -3020,7 +3228,9 @@ def build_new_shot_row(rows, fieldnames, data):
     if not (new_row.get("curated_description") or "").strip():
         verbatim = (new_row.get("verbatim_instructions") or "").strip()
         if verbatim:
-            curated = verbatim
+            # Fragments are joined with ". ", so drop their own trailing
+            # full stops (instructions and hero descriptions usually end in one).
+            curated = verbatim.rstrip(". ")
             tags = (new_row.get("hero_tags") or "").strip()
             if tags:
                 heroes = load_heroes()
@@ -3029,23 +3239,26 @@ def build_new_shot_row(rows, fieldnames, data):
                         if h.get("name", "") in [t.strip() for t in tags.split(",")] or h.get("id", "") in [t.strip() for t in tags.split(",")]:
                             desc = (h.get("description") or "").strip()
                             if desc:
-                                curated += ". Keep this element exactly consistent — " + desc
+                                curated += ". Keep this element exactly consistent — " + desc.rstrip(". ")
             lens = (new_row.get("lens") or "28mm").strip()
             if lens:
                 curated += ". Shot with " + lens + " lens"
             loc = (new_row.get("location") or "").strip()
             if loc:
                 curated += ". " + loc
-            curated += ". Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film. Scope " + (new_row.get("aspect_ratio") or "2.39:1").strip() + ". No text, no watermark, no logos."
+            curated += ". " + style_suffix(new_row.get("aspect_ratio"))
             new_row["curated_description"] = curated
     # Insert after a specific row if after_file is provided
     after_file = (data.get("after_file") or "").strip()
     pos = len(rows)
+    after_row = None
     if after_file:
         for i, r in enumerate(rows):
             if (r.get("output_file") or "").strip() == after_file:
                 pos = i + 1
+                after_row = r
                 break
+    place_in_scene(rows, new_row, after_row)
     return new_row, pos
 
 
@@ -3346,6 +3559,30 @@ def toolkit_to_fdx_text(filename, content):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+_GENERIC_CUES = {"MAN", "WOMAN", "VOICE", "ALL", "BOTH", "EVERYONE", "CROWD", "GIRL",
+                 "BOY", "KID", "DRIVER", "VOICES", "OFFICER", "COP", "NURSE", "DOCTOR"}
+
+
+def _name_in_text(name, text):
+    return re.search(r"(?<![\w'])%s(?![\w'])" % re.escape(name), text, re.I) is not None
+
+
+def add_action_characters(scenes):
+    """A character who only appears in action ('BEN wakes', 'Ben stands')
+    has no dialogue cue in that scene. Add every character the draft knows
+    from its cues whenever their name appears in a scene's text."""
+    known = []
+    for s in scenes:
+        for c in s["characters"]:
+            if c not in known and len(c) >= 3 and c not in _GENERIC_CUES:
+                known.append(c)
+    for s in scenes:
+        for c in known:
+            if c not in s["characters"] and _name_in_text(c, s["text"]):
+                s["characters"].append(c)
+    return scenes
+
+
 def parse_screenplay_file(filename, content):
     ext = os.path.splitext(filename or "")[1].lower()
     if ext == ".fdx":
@@ -3359,7 +3596,7 @@ def parse_screenplay_file(filename, content):
                        "a PDF export, or Fountain (.fountain) file", 400)
     if not scenes:
         raise ApiError("No scenes found in %s" % filename, 400)
-    return merge_unnumbered_headings(scenes)
+    return add_action_characters(merge_unnumbered_headings(scenes))
 
 
 def _norm_text(s):
@@ -3506,6 +3743,110 @@ def string_capwords(s):
     return string.capwords(s.lower())
 
 
+# -- Hero assets for a scene ---------------------------------------------------
+# Character variants say which scenes they cover ("VARIANT — ... (Sc. 11–21)",
+# "Sc. 5, 8, 42"), so the right costume can be picked per scene.
+_SC_REF_RE = re.compile(r"\bSc\.?\s*((?:\d+[A-Za-z]?(?:\s*[–-]\s*\d+[A-Za-z]?)?\s*,?\s*)+)")
+
+
+def hero_scene_ranges(hero):
+    ranges = []
+    for m in _SC_REF_RE.finditer(hero.get("description") or ""):
+        for part in m.group(1).split(","):
+            nums = [int(n) for n in re.findall(r"\d+", part)]
+            if len(nums) == 1:
+                ranges.append((nums[0], nums[0]))
+            elif len(nums) >= 2:
+                ranges.append((min(nums[:2]), max(nums[:2])))
+    return ranges
+
+
+def hero_covers_scene(hero, scene_number):
+    m = re.match(r"\d+", str(scene_number or "").strip())
+    if not m:
+        return False
+    n = int(m.group(0))
+    return any(a <= n <= b for a, b in hero_scene_ranges(hero))
+
+
+def _norm_name(name):
+    name = re.sub(r"\([^)]*\)", "", name or "").strip().lower()
+    return re.sub(r"^the\s+", "", name).strip()
+
+
+def heroes_for_character(character, heroes):
+    """Character heroes whose base name ('Ben' in 'Ben — Cabin / Mechanic',
+    'Ben (base)') is this screenplay character ('BEN', 'THE WAIF')."""
+    want = _norm_name(character_cue_name(character))
+    out = []
+    for h in heroes:
+        if h.get("archived") or h.get("type") not in ("character", "character_variant"):
+            continue
+        base = _norm_name((h.get("name") or "").split(" — ")[0])
+        if base and base == want:
+            out.append(h)
+    return out
+
+
+def default_hero_for(character, scene_number, heroes):
+    """The variant covering this scene, else the one hero without a scene
+    list (the base look), else the only candidate. None when ambiguous."""
+    cands = heroes_for_character(character, heroes)
+    covering = [h for h in cands if hero_covers_scene(h, scene_number)]
+    if covering:
+        return covering[0]
+    plain = [h for h in cands if not hero_scene_ranges(h)]
+    if len(plain) == 1:
+        return plain[0]
+    return cands[0] if len(cands) == 1 else None
+
+
+_STOP = {"the", "and", "with", "from", "int", "ext", "day", "night", "room", "house"}
+
+
+def scene_hero_options(scene, heroes, limit=14):
+    """What the setup model may tag: every character variant for the
+    scene's characters (with the scene-appropriate default marked), plus
+    location and prop heroes whose name words appear in the scene."""
+    options, seen = [], set()
+
+    def add(h, role, default=False):
+        if h["id"] in seen:
+            return
+        seen.add(h["id"])
+        options.append({"id": h["id"], "name": h.get("name", ""), "role": role,
+                        "default": default,
+                        "summary": re.sub(r"\s+", " ", h.get("description") or "")[:220]})
+
+    text = ((scene.get("slugline") or "") + " " + (scene.get("text") or "")).lower()
+    chars = list(scene.get("characters") or [])
+    # Characters named only in the action still need their look.
+    for h in heroes:
+        if h.get("archived") or h.get("type") not in ("character", "character_variant"):
+            continue
+        base = re.sub(r"\([^)]*\)", "", (h.get("name") or "").split(" — ")[0]).strip()
+        base = re.sub(r"^the\s+", "", base, flags=re.I)
+        if (len(base) >= 3 and base.upper() not in _GENERIC_CUES and _name_in_text(base, text)
+                and not any(_norm_name(c) == _norm_name(base) for c in chars)):
+            chars.append(base.upper())
+    for c in chars:
+        best = default_hero_for(c, scene["number"], heroes)
+        for h in heroes_for_character(c, heroes):
+            add(h, "character: " + c, default=h is best)
+    extra = []
+    for h in heroes:
+        if h.get("archived") or h.get("type") not in ("location", "prop"):
+            continue
+        words = [w for w in re.findall(r"[a-z][a-z'\-]{3,}", (h.get("name") or "").lower())
+                 if w not in _STOP]
+        hits = sum(1 for w in words if w in text)
+        if hits:
+            extra.append((-hits, h))
+    for _, h in sorted(extra, key=lambda x: x[0])[:limit]:
+        add(h, h.get("type"))
+    return options
+
+
 # -- Automatic setups ----------------------------------------------------------
 # A text model proposes camera setups for one scene; nothing is written until
 # the user picks which to add, and adding never renders images.
@@ -3516,7 +3857,8 @@ SETUP_SYSTEM = (
     "You are a storyboard artist working with a film director, breaking one "
     "screenplay scene into camera setups to storyboard. Reply with JSON only: "
     '{"reason": string, "setups": [{"framing": string, "lens": string, '
-    '"characters": [string], "beat": string, "instructions": string}]}.\n'
+    '"characters": [string], "heroes": [string], "beat": string, '
+    '"instructions": string}]}.\n'
     "Rules:\n"
     "- A setup is a distinct camera position and framing. Use as few as the "
     "scene needs: ONE when it is a single moment or one continuous action; "
@@ -3532,6 +3874,11 @@ SETUP_SYSTEM = (
     "POV, two-shot, aerial. lens: a focal length such as 24mm, 35mm, 85mm.\n"
     "- characters: names exactly as in the scene's character list, only "
     "those visible in the frame. beat: the moment covered, in a few words.\n"
+    "- heroes: ids from hero_assets of what is visible in the frame. For a "
+    "visible character pick the variant that fits this scene (default: true "
+    "marks the one whose scene list covers it). Only offered ids.\n"
+    "- Keep continuity with previous_scene and next_scene, and compose for "
+    "the project's aspect_ratio and look.\n"
     "- reason: one sentence on why this many setups.")
 
 
@@ -3550,7 +3897,30 @@ def setup_scene(scene_number):
     return {"number": sc, "slugline": label, "characters": [], "text": text}
 
 
-def build_setup_request(scene, existing, model=None):
+SETUP_NEIGHBOUR_CHARS = 1500
+
+
+def neighbour_scenes(number):
+    """(previous, next) scene dicts from the imported draft, or None."""
+    sp = load_screenplay()
+    scenes = sp["scenes"] if sp else []
+    idx = next((i for i, s in enumerate(scenes) if s["number"] == number), None)
+    if idx is None:
+        return None, None
+    prev = scenes[idx - 1] if idx > 0 else None
+    nxt = scenes[idx + 1] if idx + 1 < len(scenes) else None
+    return prev, nxt
+
+
+def _brief_scene(s):
+    if not s:
+        return None
+    return {"scene": s["number"], "heading": s.get("slugline", ""),
+            "text": (s.get("text") or "")[:SETUP_NEIGHBOUR_CHARS]}
+
+
+def build_setup_request(scene, existing, model=None, heroes=None, neighbours=(None, None),
+                        project=None):
     """Chat request for one scene's setups — pure, so it is testable."""
     brief = {
         "scene": scene["number"],
@@ -3558,6 +3928,10 @@ def build_setup_request(scene, existing, model=None):
         "characters": scene.get("characters") or [],
         "text": (scene.get("text") or "")[:SETUP_SCENE_CHARS],
         "existing_storyboards": existing,
+        "hero_assets": heroes or [],
+        "previous_scene": _brief_scene(neighbours[0]),
+        "next_scene": _brief_scene(neighbours[1]),
+        "project": project or {},
     }
     return {"model": model or SETUP_MODEL,
             "response_format": {"type": "json_object"},
@@ -3566,7 +3940,7 @@ def build_setup_request(scene, existing, model=None):
                          {"role": "user", "content": json.dumps(brief, ensure_ascii=False)}]}
 
 
-def parse_setup_response(resp, scene):
+def parse_setup_response(resp, scene, hero_options=None):
     try:
         data = json.loads(resp["choices"][0]["message"]["content"])
     except (KeyError, IndexError, TypeError, ValueError):
@@ -3586,7 +3960,20 @@ def parse_setup_response(resp, scene):
             name = character_cue_name(str(c))
             if name and (not allowed or name in allowed) and name not in chars:
                 chars.append(name)
+        offered = {o["id"]: o for o in hero_options or []}
+        picked = [h for h in (item.get("heroes") or []) if isinstance(h, str) and h in offered]
+        # A visible character always carries a look: if the model didn't tag
+        # one of theirs, use the variant that covers this scene.
+        for c in chars:
+            role = "character: " + c
+            if not any(offered[h]["role"] == role for h in picked):
+                default = next((o["id"] for o in offered.values()
+                                if o["role"] == role and o["default"]), None)
+                if default:
+                    picked.append(default)
+        picked = list(dict.fromkeys(picked))
         setups.append({
+            "heroes": [{"id": h, "name": offered[h]["name"]} for h in picked],
             "framing": str(item.get("framing") or "").strip()[:40],
             "lens": str(item.get("lens") or "").strip()[:40],
             "beat": str(item.get("beat") or "").strip()[:120],
@@ -3607,12 +3994,16 @@ def suggest_setups(scene_number, rows):
     key = get_openai_key()
     if not key:
         raise ApiError("OpenAI key not found - set OPENAI_API_KEY", 500)
+    hero_options = scene_hero_options(scene, load_heroes())
+    body = build_setup_request(
+        scene, existing, heroes=hero_options, neighbours=neighbour_scenes(scene["number"]),
+        project={"aspect_ratio": project_aspect(), "look": project_look()})
     resp = _generic_http_json(
         "https://api.openai.com/v1/chat/completions",
-        data=json.dumps(build_setup_request(scene, existing)).encode(),
+        data=json.dumps(body).encode(),
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
         timeout=120)
-    result = parse_setup_response(resp, scene)
+    result = parse_setup_response(resp, scene, hero_options)
     result["existing"] = len(existing)
     return result
 
@@ -4826,10 +5217,7 @@ def build_generation_prompt(shot):
         parts.append(loc)
     for frag in hero_fragments(shot):
         parts.append("Keep this element exactly consistent — " + frag)
-    parts.append("Desaturated palette, cool shadows")
-    parts.append("Photorealistic cinematic still from an indie horror film")
-    ratio = (shot.get("aspect_ratio") or "2.39:1").strip()
-    parts.append("Scope " + ratio + ". No text, no watermark, no logos.")
+    parts.append(style_suffix(shot.get("aspect_ratio")))
     return ". ".join(parts)
 
 
@@ -5335,7 +5723,7 @@ class Handler(BaseHTTPRequestHandler):
                 "projects": list_projects(),
                 "active": proj.get("name", ""),
                 "settings": {k: proj.get(k, "") for k in
-                             ("quality", "model", "file_prefix", "canon_dir")},
+                             PROJECT_SETTING_KEYS},
                 "models": [{"id": mid, "label": IMAGE_MODELS[mid]["label"]}
                            for mid in IMAGE_MODELS],
                 "qualities": list(QUALITY_LEVELS),
@@ -5581,80 +5969,36 @@ class Handler(BaseHTTPRequestHandler):
                 sem.release()
 
     # === SHOT CSV ENDPOINTS (reorder / create / update / archive) ===
-    def api_reorder(self, data):
-        """Reorder within a visible subset: the listed rows exchange their
-        existing shot_number values to match the new order; every row not
-        listed keeps its number. Use /api/reorder_all to renumber the whole
-        board."""
-        order = data.get("order") or []
+    def api_reorder_scene(self, data):
+        """Reorder storyboards within one scene: 'order' lists the rows (by
+        output_file, or {row_index} for rows without one) in their new order.
+        They exchange their existing scene_order positions, so a filtered
+        subset reorders among itself; shot numbers never change."""
+        order = data.get("order")
+        if not isinstance(order, list) or not order:
+            raise ApiError("Missing order")
         with CSV_LOCK:
             rows, fieldnames = read_csv()
-            by_file = {}
-            for r in rows:
-                by_file.setdefault((r.get("output_file") or "").strip(), r)
-            # Each order item is either an output_file string or a
-            # {"row_index": n} dict for rows whose output_file is blank.
-            def resolve_item(item):
-                if isinstance(item, dict):
-                    try:
-                        return resolve_row(rows, item)[1]
-                    except ApiError:
-                        return None
-                return by_file.get((item or "").strip())
             targets, seen = [], set()
             for item in order:
-                r = resolve_item(item)
-                if r is not None and id(r) not in seen:
+                try:
+                    _, r = resolve_row(rows, item if isinstance(item, dict)
+                                       else {"output_file": item})
+                except ApiError:
+                    continue
+                if id(r) not in seen:
                     seen.add(id(r))
                     targets.append(r)
             if not targets:
-                raise ApiError("No matching shots in order list")
-
-            def numkey(v):
-                try:
-                    return float(v)
-                except (TypeError, ValueError):
-                    return 0.0
-
-            numbers = sorted((r.get("shot_number") or "" for r in targets),
-                             key=numkey)
-            for r, n in zip(targets, numbers):
-                r["shot_number"] = n
+                raise ApiError("No matching storyboards in order list")
+            scenes = {(r.get("scene_number") or "").strip().upper() for r in targets}
+            if len(scenes) != 1:
+                raise ApiError("Storyboards can only be reordered within one scene", 400)
+            slots = sorted((_num(r.get("scene_order"), 10 ** 9) for r in targets))
+            for r, slot in zip(targets, slots):
+                r["scene_order"] = "%d" % slot if slot < 10 ** 9 else ""
             write_csv(rows, fieldnames)
         self._json({"ok": True, "reordered": len(targets)})
-
-    def api_reorder_all(self, data):
-        """Global sequential renumbering: 'order' lists output_files in the
-        new order; anything not listed is appended after."""
-        order = data.get("order") or []
-        with CSV_LOCK:
-            rows, fieldnames = read_csv()
-            by_file = {}
-            for r in rows:
-                by_file.setdefault((r.get("output_file") or "").strip(), r)
-            # Each order item is either an output_file string or a
-            # {"row_index": n} dict for rows whose output_file is blank.
-            def resolve_item(item):
-                if isinstance(item, dict):
-                    try:
-                        return resolve_row(rows, item)[1]
-                    except ApiError:
-                        return None
-                return by_file.get((item or "").strip())
-            n = 0
-            seen = set()
-            for item in order:
-                r = resolve_item(item)
-                if r is not None and id(r) not in seen:
-                    n += 1
-                    r["shot_number"] = str(n)
-                    seen.add(id(r))
-            for r in rows:
-                if id(r) not in seen:
-                    n += 1
-                    r["shot_number"] = str(n)
-            write_csv(rows, fieldnames)
-        self._json({"ok": True})
 
     def api_create(self, data):
         with CSV_LOCK:
@@ -5688,7 +6032,20 @@ class Handler(BaseHTTPRequestHandler):
                 for j, other in enumerate(rows):
                     if j != idx and (other.get("output_file") or "").strip() == new_value.strip():
                         raise ApiError("Duplicate output_file: " + new_value, 409)
+            if field == "status" and new_value not in SHOT_STATUSES:
+                raise ApiError("Status must be one of: " + ", ".join(SHOT_STATUSES))
+            if field == "shot_number":
+                # shot_number is a permanent unique ID
+                if _num(new_value) is None:
+                    raise ApiError("Shot number must be a number")
+                for j, other in enumerate(rows):
+                    if j != idx and _num(other.get("shot_number")) == _num(new_value):
+                        raise ApiError("Shot %s already exists" % new_value, 409)
+            moved_scene = (field == "scene_number" and
+                           new_value.strip().upper() != (row.get("scene_number") or "").strip().upper())
             row[field] = new_value
+            if moved_scene:
+                place_in_scene(rows, row)   # joins the end of its new scene
             write_csv(rows, fieldnames)
         self._json({"ok": True})
 
@@ -5813,6 +6170,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError("File not in version history")
             if not frame_exists(swap_file):
                 raise ApiError("File not found on disk: " + swap_file)
+            for j, other in enumerate(rows):
+                if j != idx and (other.get("output_file") or "").strip() == swap_file:
+                    raise ApiError("Another storyboard is using %s — duplicate it "
+                                   "instead of swapping to it" % swap_file, 409)
             current = shot.get("output_file") or ""
             history.remove(swap_file)
             if current:
@@ -6038,7 +6399,8 @@ class Handler(BaseHTTPRequestHandler):
             new_row["output_file"] = new_of
             new_row["version_history"] = "[]"
             new_row["shotlist_ref"] = ""
-            new_row["shot_number"] = row.get("shot_number", "1")
+            new_row["shot_number"] = str(next_shot_number(rows))
+            place_in_scene(rows, new_row, after=row)
             new_row["created_at"] = time.strftime("%Y-%m-%d")
             src = None
             fd = frames_dir()
@@ -6912,9 +7274,10 @@ class Handler(BaseHTTPRequestHandler):
         if len(setups) > SETUP_MAX:
             raise ApiError("At most %d setups at a time" % SETUP_MAX, 400)
         status = data.get("status") or "pending"
-        if status not in ("pending", "curated"):
-            raise ApiError("status must be pending or curated", 400)
+        if status != "pending":
+            raise ApiError("New setups are always pending", 400)
         prefix = active_project().get("file_prefix") or "shot"
+        heroes_by_id = {h.get("id"): h for h in load_heroes() if not h.get("archived")}
         created = []
         with CSV_LOCK:
             rows, fieldnames = read_csv()
@@ -6930,11 +7293,15 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("Each setup needs instructions", 400)
                 chars = [string_capwords(character_cue_name(str(c)))
                          for c in item.get("characters") or [] if str(c).strip()]
+                hero_ids = [h.get("id") if isinstance(h, dict) else h
+                            for h in item.get("heroes") or []]
+                tags = [heroes_by_id[h]["name"] for h in hero_ids if h in heroes_by_id]
                 row, pos = build_new_shot_row(rows, fieldnames, {
                     "scene_number": scene["number"],
                     "verbatim_instructions": instructions,
                     "lens": str(item.get("lens") or "").strip(),
                     "characters": ", ".join(chars),
+                    "hero_tags": ", ".join(tags),
                     "status": status,
                     "output_file": "%s_sc_%s_v1.png" % (prefix, _slug(scene["number"]) or "x"),
                     "after_file": after,
@@ -7066,8 +7433,7 @@ class Handler(BaseHTTPRequestHandler):
         settings = load_project(name)
         self._json({"ok": True, "name": name,
                     "settings": {k: settings.get(k, "") for k in
-                                 ("quality", "model", "file_prefix",
-                                  "canon_dir")}})
+                                 PROJECT_SETTING_KEYS}})
 
     def api_project_update(self, data):
         """Persist one project setting (quality / model / file_prefix) —
@@ -7076,8 +7442,13 @@ class Handler(BaseHTTPRequestHandler):
         can only be set via the --canon-dir CLI flag."""
         field = data.get("field")
         value = str(data.get("value", "") or "").strip()
-        if field not in ("quality", "model", "file_prefix"):
+        if field not in ("quality", "model", "file_prefix", "look", "aspect_ratio"):
             raise ApiError("Unknown project setting: %r" % field)
+        if field == "look" and len(value) > 600:
+            raise ApiError("Keep the look under 600 characters")
+        if field == "aspect_ratio" and value and not re.fullmatch(
+                r"\d+(\.\d+)?:\d+(\.\d+)?", value):
+            raise ApiError("Aspect ratio looks like 2.39:1 or 16:9")
         if field == "quality" and value not in QUALITY_LEVELS:
             raise ApiError("Quality must be one of: "
                            + ", ".join(QUALITY_LEVELS))
@@ -7104,8 +7475,7 @@ class Handler(BaseHTTPRequestHandler):
         save_settings(persisted)
         self._json({"ok": True,
                     "settings": {k: settings.get(k, "") for k in
-                                 ("quality", "model", "file_prefix",
-                                  "canon_dir")}})
+                                 PROJECT_SETTING_KEYS}})
 
 
 Handler.POST_ROUTES = {
@@ -7123,8 +7493,7 @@ Handler.POST_ROUTES = {
     "/api/presentations/export": Handler.api_presentations_export,
     "/api/jobs/start": Handler.api_jobs_start,
     "/api/jobs/resume": Handler.api_jobs_resume,
-    "/api/reorder": Handler.api_reorder,
-    "/api/reorder_all": Handler.api_reorder_all,
+    "/api/reorder_scene": Handler.api_reorder_scene,
     "/api/create": Handler.api_create,
     "/api/update": Handler.api_update,
     "/api/edit_text": Handler.api_edit_text,

@@ -2954,7 +2954,6 @@ def test_unnumbered_script_is_numbered_in_order():
 
 
 @pytest.mark.parametrize("filename,content,message", [
-    ("x.pdf", "whatever", "Could not read x.pdf"),
     ("x.docx", "whatever", "Upload a Fade In project"),
     ("x.fdx", "<FinalDraft><Content/></FinalDraft>", "No scenes found"),
     ("x.fdx", "<html/>", "Not a Final Draft"),
@@ -3113,7 +3112,7 @@ def test_suggest_setups_sends_scene_and_existing_and_parses(screenplay_project, 
     assert brief["existing_storyboards"] == []  # the fixture's rows have no instructions
     assert sent["body"]["response_format"] == {"type": "json_object"}
     assert result["reason"] == "Two beats." and result["model"] == "gpt-4o-test"
-    assert result["setups"] == [{"framing": "wide", "lens": "24mm", "beat": "waking",
+    assert result["setups"] == [{"heroes": [], "framing": "wide", "lens": "24mm", "beat": "waking",
                                  "characters": ["BEN"],
                                  "instructions": "Ben wakes in a cheap motel bed."}]
 
@@ -3160,7 +3159,7 @@ def test_create_setups_adds_unrendered_rows_after_the_scene(screenplay_project, 
     ({"scene": "11", "setups": []}, "at least one"),
     ({"scene": "11", "setups": [{"instructions": " "}]}, "needs instructions"),
     ({"scene": "11", "setups": [{"instructions": "x"}] * 9}, "At most"),
-    ({"scene": "11", "setups": [{"instructions": "x"}], "status": "approved"}, "status"),
+    ({"scene": "11", "setups": [{"instructions": "x"}], "status": "approved"}, "always pending"),
     ({"scene": "", "setups": [{"instructions": "x"}]}, "Pick a scene"),
 ])
 def test_create_setups_validation(screenplay_project, data, message):
@@ -3244,6 +3243,14 @@ def test_screenplay_upload_rejects_bad_payloads(data, message):
         shot_dash.Handler._screenplay_upload(data)
 
 
+def test_bad_pdf_is_a_400_when_the_toolkit_is_installed():
+    shot_dash.ensure_toolkit_path()
+    pytest.importorskip("script_cli")
+    with pytest.raises(shot_dash.ApiError, match="Could not read x.pdf") as exc:
+        shot_dash.parse_screenplay_file("x.pdf", "whatever")
+    assert exc.value.status == 400
+
+
 def test_ensure_toolkit_path_appends_without_shadowing(tmp_path, monkeypatch):
     """Extra library paths are appended, so app/venv packages still win, and
     a path is never added twice."""
@@ -3251,9 +3258,8 @@ def test_ensure_toolkit_path_appends_without_shadowing(tmp_path, monkeypatch):
     extra = tmp_path / "site-packages"
     extra.mkdir()
     monkeypatch.setenv("SHOTDASH_LIB_PATH", str(extra))
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    marker = "/usr/lib/python3.13"  # a path that must stay ahead of ours
-    assert marker in sys.path
+    marker = "/stdlib-marker"  # stands in for a path that must stay ahead of ours
+    monkeypatch.setattr(sys, "path", list(sys.path) + [marker])
     shot_dash.ensure_toolkit_path()
     shot_dash.ensure_toolkit_path()
     assert sys.path.count(str(extra)) == 1
@@ -3280,3 +3286,243 @@ def test_screenplay_import_route_accepts_a_fadein_upload(screenplay_project):
     drafts = list((project / "screenplay" / "drafts").glob("*.fadein"))
     assert len(drafts) == 1 and drafts[0].read_bytes() == data
 
+
+
+def _board(rows_spec):
+    rows = []
+    for spec in rows_spec:
+        row = {c: "" for c in shot_dash.CSV_COLUMNS}
+        row.update(spec)
+        rows.append(row)
+    return rows
+
+
+def test_normalize_board_fixes_duplicates_numbers_and_order(presentations_project, tmp_path):
+    from PIL import Image
+    frames = tmp_path / "first" / "frames"
+    Image.new("RGB", (8, 8), "red").save(frames / "dup.png")
+    rows = _board([
+        {"scene_number": "11", "shot_number": "2", "output_file": "b.png"},
+        {"scene_number": "2", "shot_number": "1", "output_file": "dup.png"},
+        {"scene_number": "11", "shot_number": "1", "output_file": "dup.png"},
+        {"scene_number": "", "shot_number": "1", "output_file": "x.png"},
+    ])
+    report = shot_dash.normalize_board(rows)
+    assert report["duplicates"] == [("dup.png", "dup_dup2.png")]
+    assert (frames / "dup.png").exists() and (frames / "dup_dup2.png").exists()
+    assert [r["output_file"] for r in rows] == ["b.png", "dup.png", "dup_dup2.png", "x.png"]
+    # scene_order follows the old per-scene numbers; shot numbers become
+    # unique, assigned once in board order (scene 2, scene 11, no scene)
+    assert [r["scene_order"] for r in rows] == ["2", "1", "1", "1"]
+    assert [r["shot_number"] for r in rows] == ["3", "1", "2", "4"]
+    again = shot_dash.normalize_board(rows)
+    assert again == {"duplicates": [], "renumbered": 0, "ordered": 0, "statuses": 0}
+
+
+def test_unique_numbers_are_never_renumbered(presentations_project):
+    rows = _board([{"scene_number": "5", "shot_number": "40", "output_file": "a.png"},
+                   {"scene_number": "1", "shot_number": "7", "output_file": "b.png"}])
+    shot_dash.normalize_board(rows)
+    assert [r["shot_number"] for r in rows] == ["40", "7"]
+    assert shot_dash.next_shot_number(rows) == 41
+
+
+def test_ensure_board_invariants_keeps_the_original_csv(screenplay_project):
+    handler, project, _ = screenplay_project   # rows: 11/1, 11/2, 99/1
+    original = (project / "shots.csv").read_bytes()
+    report = shot_dash.ensure_board_invariants()
+    assert report["renumbered"] > 0
+    kept = list(project.glob("shots.before-board-fix-*.csv"))
+    assert len(kept) == 1 and kept[0].read_bytes() == original
+    rows, _ = shot_dash.read_csv()
+    assert sorted(int(r["shot_number"]) for r in rows) == [1, 2, 3]
+    assert shot_dash.ensure_board_invariants()["renumbered"] == 0
+    assert len(list(project.glob("shots.before-board-fix-*.csv"))) == 1
+
+
+def test_reorder_scene_only_moves_positions_within_a_scene(screenplay_project):
+    handler, project, _ = screenplay_project
+    shot_dash.ensure_board_invariants()
+    route = shot_dash.Handler.POST_ROUTES["/api/reorder_scene"]
+    before = {r["output_file"]: r["shot_number"] for r in shot_dash.read_csv()[0]}
+    route(handler, {"order": ["b.png", "a.png"]})
+    rows, _ = shot_dash.read_csv()
+    by = {r["output_file"]: r for r in rows}
+    assert (by["b.png"]["scene_order"], by["a.png"]["scene_order"]) == ("1", "2")
+    assert {r["output_file"]: r["shot_number"] for r in rows} == before   # IDs untouched
+    route(handler, {"order": ["a.png", "b.png"]})                          # undo
+    by = {r["output_file"]: r for r in shot_dash.read_csv()[0]}
+    assert (by["a.png"]["scene_order"], by["b.png"]["scene_order"]) == ("1", "2")
+    with pytest.raises(shot_dash.ApiError, match="within one scene"):
+        route(handler, {"order": ["a.png", "c.png"]})
+
+
+def test_new_and_duplicated_rows_get_new_ids_and_sit_after_their_neighbour(screenplay_project):
+    handler, project, _ = screenplay_project
+    shot_dash.ensure_board_invariants()
+    shot_dash.Handler.api_create(handler, {"scene_number": "11", "verbatim_instructions": "x",
+                                           "output_file": "n.png", "after_file": "a.png"})
+    shot_dash.Handler.api_duplicate(handler, {"output_file": "b.png"})
+    rows, _ = shot_dash.read_csv()
+    by = {r["output_file"]: r for r in rows}
+    assert by["n.png"]["shot_number"] == "4" and by["b_copy.png"]["shot_number"] == "5"
+    order = sorted(shot_dash.scene_rows(rows, "11"), key=lambda r: int(r["scene_order"]))
+    assert [r["output_file"] for r in order] == ["a.png", "n.png", "b.png", "b_copy.png"]
+
+
+def test_update_guards_shot_ids_and_moves_scene_changes_to_the_end(screenplay_project):
+    handler, project, _ = screenplay_project
+    shot_dash.ensure_board_invariants()
+    with pytest.raises(shot_dash.ApiError) as exc:
+        shot_dash.Handler.api_update(handler, {"output_file": "a.png", "field": "shot_number", "value": "2"})
+    assert exc.value.status == 409
+    shot_dash.Handler.api_update(handler, {"output_file": "c.png", "field": "scene_number", "value": "11"})
+    by = {r["output_file"]: r for r in shot_dash.read_csv()[0]}
+    assert by["c.png"]["scene_order"] == "3"
+
+
+def test_swap_version_refuses_another_rows_file(screenplay_project, tmp_path):
+    from PIL import Image
+    handler, project, _ = screenplay_project
+    Image.new("RGB", (8, 8)).save(project / "frames" / "b.png")
+    rows, fieldnames = shot_dash.read_csv()
+    rows[0]["version_history"] = json.dumps(["b.png"])
+    shot_dash.write_csv(rows, fieldnames)
+    with pytest.raises(shot_dash.ApiError) as exc:
+        shot_dash.Handler.api_swap_version(handler, {"output_file": "a.png", "swap_file": "b.png"})
+    assert exc.value.status == 409
+
+
+def test_write_csv_never_persists_duplicate_files(screenplay_project):
+    rows, fieldnames = shot_dash.read_csv()
+    rows[1]["output_file"] = rows[0]["output_file"]
+    shot_dash.write_csv(rows, fieldnames)
+    names = [r["output_file"] for r in shot_dash.read_csv()[0]]
+    assert len(names) == len(set(names))
+
+
+def test_retired_statuses_migrate_and_are_refused(screenplay_project):
+    from PIL import Image
+    handler, project, _ = screenplay_project
+    Image.new("RGB", (8, 8)).save(project / "frames" / "a.png")
+    rows, fieldnames = shot_dash.read_csv()
+    rows[0]["status"], rows[1]["status"], rows[2]["status"] = "approved", "selected", "curated"
+    shot_dash.write_csv(rows, fieldnames)
+    report = shot_dash.ensure_board_invariants()
+    assert report["statuses"] == 3
+    by = {r["output_file"]: r["status"] for r in shot_dash.read_csv()[0]}
+    assert by == {"a.png": "generated", "b.png": "pending", "c.png": "pending"}
+    with pytest.raises(shot_dash.ApiError, match="Status must be one of"):
+        shot_dash.Handler.api_update(handler, {"output_file": "a.png", "field": "status", "value": "approved"})
+
+
+HEROES = [
+    {"id": "hero_1", "type": "character_variant", "name": "Ben — Motel / Divorce",
+     "description": "VARIANT — MOTEL / DIVORCE (Sc. 11–21): unshaven."},
+    {"id": "hero_2", "type": "character_variant", "name": "Ben — Cabin / Mechanic",
+     "description": "VARIANT — CABIN (Sc. 26–124): flannel."},
+    {"id": "hero_3", "type": "character", "name": "Marie — Domestic",
+     "description": "VARIANT — DOMESTIC (Sc. 5, 8, 42): cardigan."},
+    {"id": "hero_4", "type": "character", "name": "The Waif", "description": "Pale girl."},
+    {"id": "hero_5", "type": "location", "name": "The Motel — Exterior / Catwalk",
+     "description": "Two-storey motel."},
+    {"id": "hero_6", "type": "prop", "name": "The Revolver", "description": "Heptagonal."},
+    {"id": "hero_7", "type": "character", "name": "Ben (base)", "description": "x", "archived": True},
+]
+
+
+def test_hero_defaults_follow_variant_scene_lists():
+    assert shot_dash.hero_scene_ranges(HEROES[2]) == [(5, 5), (8, 8), (42, 42)]
+    pick = lambda c, sc: (shot_dash.default_hero_for(c, sc, HEROES) or {}).get("id")
+    assert pick("BEN", "12A") == "hero_1"
+    assert pick("BEN (V.O.)", "30") == "hero_2"
+    assert pick("BEN", "500") is None        # two variants, neither covers it
+    assert pick("WAIF", "3") == "hero_4" and pick("THE WAIF", "3") == "hero_4"
+    assert pick("MARIE", "8") == "hero_3"
+
+
+def test_scene_hero_options_offer_variants_and_relevant_assets():
+    scene = {"number": "11", "slugline": "EXT. MOTEL - NIGHT", "characters": ["BEN"],
+             "text": "Ben checks the revolver."}
+    opts = {o["id"]: o for o in shot_dash.scene_hero_options(scene, HEROES)}
+    assert set(opts) == {"hero_1", "hero_2", "hero_5", "hero_6"}
+    assert opts["hero_1"]["default"] and not opts["hero_2"]["default"]
+    assert opts["hero_1"]["role"] == "character: BEN" and opts["hero_6"]["role"] == "prop"
+
+
+def test_parsed_setups_always_carry_a_look_for_visible_characters():
+    scene = {"number": "11", "slugline": "EXT. MOTEL", "characters": ["BEN", "MARIE"], "text": ""}
+    opts = shot_dash.scene_hero_options(scene, HEROES)
+    resp = _fake_setup_reply({"setups": [
+        {"instructions": "Ben alone.", "characters": ["BEN"], "heroes": ["hero_6", "bogus"]},
+        {"instructions": "Ben, cabin look.", "characters": ["BEN"], "heroes": ["hero_2"]}]})
+    setups = shot_dash.parse_setup_response(resp, scene, opts)["setups"]
+    assert [h["id"] for h in setups[0]["heroes"]] == ["hero_1"]   # unknown ids dropped, default added
+    assert [h["id"] for h in setups[1]["heroes"]] == ["hero_2"]   # the model's variant choice kept
+
+
+def test_setup_request_includes_neighbours_and_project_look():
+    scene = {"number": "11", "slugline": "INT. A", "characters": [], "text": "now"}
+    body = shot_dash.build_setup_request(
+        scene, [], heroes=[{"id": "hero_1"}],
+        neighbours=({"number": "10", "slugline": "INT. B", "text": "before " * 900}, None),
+        project={"aspect_ratio": "1.85:1", "look": "Warm 16mm."})
+    brief = json.loads(body["messages"][1]["content"])
+    assert brief["previous_scene"]["scene"] == "10" and brief["next_scene"] is None
+    assert len(brief["previous_scene"]["text"]) == shot_dash.SETUP_NEIGHBOUR_CHARS
+    assert brief["project"] == {"aspect_ratio": "1.85:1", "look": "Warm 16mm."}
+    assert brief["hero_assets"] == [{"id": "hero_1"}]
+
+
+def test_created_setups_tag_their_heroes(screenplay_project, monkeypatch):
+    handler, project, _ = screenplay_project
+    shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
+        handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
+    monkeypatch.setattr(shot_dash, "load_heroes", lambda: HEROES)
+    result = shot_dash.Handler.POST_ROUTES["/api/screenplay/setups/create"](handler, {
+        "scene": "11", "setups": [{"instructions": "Wide.", "characters": ["BEN"],
+                                   "heroes": [{"id": "hero_1"}, "hero_6", "hero_7", "nope"]}]})
+    row = next(r for r in shot_dash.read_csv()[0] if r["output_file"] == result["created"][0])
+    assert row["hero_tags"] == "Ben — Motel / Divorce, The Revolver"   # archived/unknown ignored
+    assert "Keep this element exactly consistent — VARIANT — MOTEL / DIVORCE (Sc. 11–21): unshaven. " in row["curated_description"]
+    assert ".." not in row["curated_description"]
+
+
+def test_style_suffix_keeps_the_original_house_style_by_default(presentations_project):
+    assert shot_dash.style_suffix() == (
+        "Desaturated palette, cool shadows. Photorealistic cinematic still from an indie "
+        "horror film. Scope 2.39:1. No text, no watermark, no logos.")
+    assert shot_dash.style_suffix("16:9").endswith("Aspect ratio 16:9. No text, no watermark, no logos.")
+
+
+@pytest.mark.parametrize("field,value,ok", [
+    ("look", "Warm 16mm grain, golden hour.", True),
+    ("aspect_ratio", "1.85:1", True),
+    ("aspect_ratio", "wide", False),
+    ("look", "x" * 601, False),
+])
+def test_project_look_settings(presentations_project, field, value, ok):
+    handler, _ = presentations_project
+    if ok:
+        shot_dash.Handler.api_project_update(handler, {"field": field, "value": value})
+        assert handler.payload["settings"][field] == value
+    else:
+        with pytest.raises(shot_dash.ApiError):
+            shot_dash.Handler.api_project_update(handler, {"field": field, "value": value})
+
+
+def test_action_only_characters_are_detected():
+    text = ("INT. A - DAY #1#\n\nBEN\nHi.\n\nMARIE\nHi.\n\n"
+            "EXT. B - DAY #2#\n\nBen walks alone. Marie's car is gone. A MAN waves.\n\n"
+            "MAN\nHey.\n")
+    scenes = shot_dash.parse_screenplay_file("x.fountain", text)
+    assert scenes[0]["characters"] == ["BEN", "MARIE"]
+    assert scenes[1]["characters"] == ["MAN", "BEN"]   # Marie's is possessive, MAN stays a cue only
+
+
+def test_hero_options_include_characters_named_in_action():
+    scene = {"number": "11", "slugline": "INT. MOTEL", "characters": [],
+             "text": "Ben wakes. The Waif watches."}
+    opts = {o["id"]: o for o in shot_dash.scene_hero_options(scene, HEROES)}
+    assert {"hero_1", "hero_2", "hero_4"} <= set(opts)
+    assert opts["hero_1"]["default"] and opts["hero_4"]["default"]

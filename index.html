@@ -87,6 +87,14 @@ button{font:inherit;color:inherit}
 .toolbar{display:flex;align-items:center;gap:var(--s2);padding:var(--s2) var(--s4);background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;flex-wrap:wrap;row-gap:var(--s2);min-height:38px}
 .toolbar>*{flex-shrink:0}
 .toolbar .spacer{flex:1;min-width:0}
+.sel-label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--text-faint);font-weight:600;white-space:nowrap}
+.menu-wrap{position:relative}
+.menu{position:absolute;top:calc(100% + 4px);right:0;z-index:50;min-width:250px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--r2);box-shadow:0 12px 32px rgba(0,0,0,.45);padding:var(--s1);display:flex;flex-direction:column}
+.menu[hidden]{display:none}
+.menu button{all:unset;box-sizing:border-box;padding:7px 10px;border-radius:var(--r1);font-size:13px;color:var(--text);cursor:pointer;white-space:nowrap}
+.menu button:hover,.menu button:focus-visible{background:var(--surface-2)}
+.menu .menu-sep{height:1px;background:var(--border);margin:var(--s1) 0}
+.menu .menu-label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--text-faint);padding:4px 10px 2px}
 /* On narrow screens, let the toolbar wrap naturally with tighter spacing */
 @media(max-width:1100px){.toolbar{gap:4px;padding-left:var(--s2);padding-right:var(--s2)}}
 @media(max-width:700px){.toolbar{gap:3px;padding:var(--s1) var(--s2)}}
@@ -113,6 +121,16 @@ button{font:inherit;color:inherit}
 .grid-wrap tr.selected{background:var(--accent-dim)}
 .grid-wrap tr.selected td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
 .grid-wrap tr.dragging{opacity:.4}
+/* Reordering happens ONLY from the grip, so touch-scrolling and clicking a
+   row can never move it. touch-action:none stops the browser scrolling when
+   a finger lands on the grip itself. */
+.grid-wrap .dragcol{width:28px;padding:0 2px;text-align:center}
+.drag-handle{display:inline-flex;align-items:center;justify-content:center;width:24px;height:28px;color:var(--text-faint);cursor:grab;border-radius:var(--r1);font-size:15px;line-height:1;touch-action:none;user-select:none;-webkit-user-select:none}
+.drag-handle:hover{color:var(--text);background:var(--surface-3)}
+.drag-handle:active{cursor:grabbing}
+.drag-handle.off{opacity:.3;cursor:not-allowed}
+.drag-handle.off:hover{background:none;color:var(--text-faint)}
+@media (hover: none){.drag-handle{width:32px;height:36px}}
 .grid-wrap tr.drop-target td{border-top:2px solid var(--accent)}
 td.mono,.mono{font-family:var(--mono);font-size:11px}
 .empty-state{padding:48px var(--s5);text-align:center;color:var(--text-dim)}
@@ -140,6 +158,15 @@ td.sl-sel .btn:hover{color:var(--red)}
 
 /* ============ Viewer ============ */
 .viewer{flex-shrink:0;border-top:2px solid var(--border-strong);background:var(--surface);display:flex;gap:var(--s4);padding:var(--s3) var(--s4);overflow:hidden;max-height:46vh}
+/* Divider between the storyboard list and the preview: drag to give the list
+   more room, or hide the preview entirely. Saved per device. */
+.split-bar{flex-shrink:0;height:14px;display:flex;align-items:center;justify-content:center;position:relative;cursor:row-resize;background:var(--surface);border-top:1px solid var(--border-strong);touch-action:none;user-select:none}
+.split-bar .split-grip{width:44px;height:4px;border-radius:2px;background:var(--border-strong)}
+.split-bar:hover .split-grip,.split-bar.dragging .split-grip{background:var(--accent)}
+.split-bar .split-toggle{position:absolute;right:var(--s3);top:50%;transform:translateY(-50%);font-size:11px;padding:0 8px;height:18px;line-height:16px;cursor:pointer}
+.viewer.collapsed{display:none}
+.viewer.sized{max-height:none}
+@media (hover: none){.split-bar{height:22px}}
 .viewer-left{flex-shrink:0;width:48%;min-width:280px;display:flex;flex-direction:column;gap:var(--s2);overflow:hidden}
 .viewer-frame{position:relative;cursor:zoom-in}
 .viewer-frame img{width:100%;height:auto;max-height:32vh;object-fit:contain;border-radius:var(--r1);border:1px solid var(--border);display:block;background:#000}
@@ -200,6 +227,12 @@ td.sl-sel .btn:hover{color:var(--red)}
 .sp-preview .sp-warn{color:var(--red);border:1px solid var(--red);border-radius:var(--r1);padding:var(--s2)}
 .sp-preview .sp-note{color:var(--text-faint)}
 #setupsModal .modal-inner{max-width:760px}
+.gen-opts{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2) var(--s3)}
+.modal-inner .gen-check{display:flex;align-items:center;gap:var(--s2);text-transform:none;letter-spacing:0;font-size:12px;color:var(--text);cursor:pointer;margin:0 0 var(--s2)}
+.modal-inner .gen-check input{width:auto;margin:0;accent-color:var(--accent)}
+.gen-summary{margin-top:var(--s3);padding:var(--s3);border:1px solid var(--border);border-radius:var(--r2);background:var(--surface-2);font-size:13px;line-height:1.5}
+.gen-summary b{color:var(--accent)}
+.gen-summary .gen-scenes{font-size:11px;color:var(--text-dim);margin-top:var(--s1);font-family:var(--mono);word-break:break-word}
 .setup-scene{display:flex;gap:var(--s2)}
 .setup-scene input{flex:1}
 .setup-scene .btn{flex:0 0 auto}
@@ -213,6 +246,18 @@ td.sl-sel .btn:hover{color:var(--red)}
 .setup-item .setup-head .beat{font-weight:400;color:var(--text-dim);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .modal-inner .setup-item .setup-lens{width:90px;padding:2px 6px;font-size:12px}
 .modal-inner .setup-item textarea{min-height:56px;font-size:12px}
+.setup-heroes{display:flex;flex-wrap:wrap;gap:4px;margin-top:var(--s2);align-items:center;font-size:11px;color:var(--text-dim)}
+.hero-chip{display:inline-flex;align-items:center;gap:2px;padding:1px 2px 1px 7px;border:1px solid var(--border);border-radius:999px;background:var(--surface-3);color:var(--text);font-size:11px}
+.hero-chip button{border:0;background:none;color:var(--text-faint);cursor:pointer;font-size:13px;line-height:1;padding:0 4px}
+.hero-chip button:hover{color:var(--red)}
+#fillModal .modal-inner{max-width:820px}
+.fill-scene{border-top:1px solid var(--border);padding-top:var(--s3);margin-top:var(--s3)}
+.fill-scene h4{font-size:13px;margin-bottom:var(--s1);color:var(--text)}
+.fill-scene h4 .sc{color:var(--accent);margin-right:var(--s2)}
+.fill-scene .setup-reason{margin:0 0 var(--s2)}
+.fill-scene .fill-err{font-size:12px;color:var(--red)}
+.fill-progress{font-size:12px;color:var(--text-dim);margin-top:var(--s2)}
+.fill-progress:empty{display:none}
 .setups-foot-note{flex:1;font-size:11px;color:var(--text-faint);align-self:center}
 @media(max-width:700px){
   .pres-layout{flex-direction:column}
@@ -538,6 +583,9 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
   .grid-wrap,.cards,.board-wrap,.consistency-wrap,.gen-wrap,.pres-items{
     overflow:visible;min-height:0;flex:0 0 auto}
   .viewer{flex-direction:column;max-height:34vh;overflow-y:auto}
+  .split-bar{display:none}
+  .viewer.collapsed{display:flex}
+  .viewer.sized{height:auto!important;max-height:34vh}
   .viewer-left{width:100%;min-width:0}
   .viewer-frame img{max-height:24vh}
   .grid-wrap td{max-width:160px}
@@ -581,37 +629,43 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       <input id="search" class="input" placeholder="Filter storyboards&hellip;  ( / )" style="width:190px">
       <select id="statusFilter" class="select">
         <option value="">All statuses</option>
-        <option value="pending">pending</option>
-        <option value="curated">curated</option>
+        <option value="pending">pending — no image yet</option>
         <option value="generated">generated</option>
-        <option value="approved">approved</option>
         <option value="edited">edited</option>
-        <option value="selected">selected</option>
       </select>
       <select id="sceneFilter" class="select"><option value="">All scenes</option></select>
       <div class="view-toggle" id="viewToggle" role="group" aria-label="Storyboard view mode">
         <button class="vt-btn active" data-view="grid" title="Table view" aria-pressed="true">&#9636; Grid</button>
         <button class="vt-btn" data-view="board" title="Board / contact-sheet view" aria-pressed="false">&#9638; Board</button>
       </div>
-      <select id="qualitySel" class="select" title="Render quality (saved to project)"></select>
-      <select id="modelSel" class="select" title="Image model (saved to project)"></select>
       <button class="btn btn-accent" data-act="newShot">+ New storyboard</button>
-      <button class="btn btn-accent" data-act="genAll" id="genAllBtn">⚡ Generate All</button>
-      <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
-      <button class="btn" data-act="syncShotlist" title="Create shotlist rows for storyboards that have none">&#8645; Sync to Shotlist</button>
-      <button class="btn" data-act="openScreenplay" title="Import or update the screenplay draft (.fdx from Fade In / Final Draft, or .fountain)">&#128220; Screenplay</button>
-      <button class="btn" data-act="addSelectedPres" title="Add the selected storyboards to a presentation">+ Add to presentation</button>
-      <select id="exportSel" class="select" title="Export data">
-        <option value="">Export&hellip;</option>
-        <option value="shots|csv">Storyboards &mdash; CSV</option>
-        <option value="shotlist|csv">Shotlist &mdash; CSV</option>
-        <option value="shots|json">Storyboards &mdash; JSON</option>
-        <option value="shotlist|json">Shotlist &mdash; JSON</option>
-        <option value="all|json">Full project &mdash; JSON</option>
-      </select>
+      <button class="btn btn-accent" data-act="genAll" id="genAllBtn" title="Choose scenes and render their storyboards — shows the total cost first">⚡ Generate…</button>
+      <div class="menu-wrap">
+        <button class="btn" id="dataMenuBtn" data-act="toggleDataMenu" aria-haspopup="true" aria-expanded="false" aria-controls="dataMenu">Script &amp; data &#9662;</button>
+        <div class="menu" id="dataMenu" role="menu" hidden>
+          <button role="menuitem" data-act="openScreenplay">&#128220; Screenplay draft&hellip;</button>
+          <button role="menuitem" data-act="openFill">&#10022; Fill unboarded scenes&hellip;</button>
+          <button role="menuitem" data-act="openLook">&#127912; Project look&hellip;</button>
+          <div class="menu-sep"></div>
+          <button role="menuitem" data-act="syncShotlist">&#8645; Sync to Shotlist</button>
+          <button role="menuitem" data-act="addSelectedPres">+ Add selected to presentation</button>
+          <button role="menuitem" data-act="duplicate">&#10697; Duplicate selected</button>
+          <div class="menu-sep"></div>
+          <div class="menu-label">Export</div>
+          <button role="menuitem" data-act="exportData" data-export="shots|csv">Storyboards &mdash; CSV</button>
+          <button role="menuitem" data-act="exportData" data-export="shotlist|csv">Shotlist &mdash; CSV</button>
+          <button role="menuitem" data-act="exportData" data-export="shots|json">Storyboards &mdash; JSON</button>
+          <button role="menuitem" data-act="exportData" data-export="shotlist|json">Shotlist &mdash; JSON</button>
+          <button role="menuitem" data-act="exportData" data-export="all|json">Full project &mdash; JSON</button>
+          <div class="menu-sep"></div>
+          <button role="menuitem" data-act="refresh">&#8635; Reload from disk</button>
+        </div>
+      </div>
       <span class="spacer"></span>
+      <span class="sel-label" title="Used by Generate and new storyboards unless a render says otherwise">Default</span>
+      <select id="qualitySel" class="select" title="Default quality (saved to the project)" aria-label="Default quality"></select>
+      <select id="modelSel" class="select" title="Default image model (saved to the project)" aria-label="Default image model"></select>
       <span class="count" id="count"></span>
-      <button class="btn btn-ghost" data-act="refresh" title="Reload from disk">&#8635; Refresh</button>
     </div>
     <div class="grid-wrap" id="gridWrap">
       <table><thead id="thead"></thead><tbody id="grid"></tbody></table>
@@ -623,6 +677,10 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
       <div class="empty-state" id="boardEmpty" style="display:none"></div>
     </div>
     <div class="batch-bar" id="batchBar" style="display:none"></div>
+    <div class="split-bar" id="splitBar" role="separator" aria-orientation="horizontal" aria-controls="viewer" title="Drag to resize the list and preview · double-click to hide or show the preview">
+      <span class="split-grip"></span>
+      <button class="btn split-toggle" id="splitToggle" type="button" aria-controls="viewer">Hide preview</button>
+    </div>
     <div class="viewer" id="viewer">
       <div class="viewer-left">
         <div class="viewer-frame" id="viewerFrame" title="Click for full size">
@@ -636,22 +694,14 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
         <div class="viewer-actions" id="viewerActions" style="display:none">
           <button id="genBtn" class="btn btn-accent" data-act="gen" title="Generate (g)">&#9889; Generate</button>
           <button id="regenBtn" class="btn btn-accent" data-act="gen" title="Regenerate (g)">&#128260; Regenerate</button>
+          <span class="sel-label" title="Applies only when you press Regenerate here">This render</span>
           <select id="genQualitySel" class="select" title="Quality for this generation only" aria-label="Quality for this generation"></select>
           <select id="genModelSel" class="select" title="Image model for this generation only" aria-label="Image model for this generation"></select>
           <span class="count" id="genCost" title="Estimated cost per generation"></span>
           <button id="editBtn" class="btn" data-act="editImg" title="Edit image (e)">&#9998; Edit image</button>
           <button class="btn" data-act="addToPres" title="Add this storyboard to a presentation">+ Presentation</button>
-          <button class="btn" data-act="openSetupsFromViewer" title="Have AI propose more camera setups for this storyboard's scene">&#10022; Setups</button>
+          <button class="btn" data-act="openSetupsFromViewer" title="Have AI propose more camera setups for this storyboard's scene">&#10022; Suggest setups</button>
           <button class="btn" data-act="duplicate" title="Duplicate the selected storyboard (d)">&#10697; Duplicate</button>
-          <select id="statusSelect" class="select" title="Set status (a to approve)">
-            <option value="">Set status&hellip;</option>
-            <option value="pending">pending</option>
-            <option value="curated">curated</option>
-            <option value="generated">generated</option>
-            <option value="approved">approved</option>
-            <option value="edited">edited</option>
-            <option value="selected">selected</option>
-          </select>
           <button class="btn btn-danger" data-act="archiveShot">Archive</button>
         </div>
         <div id="viewerInfo"></div>
@@ -893,9 +943,6 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 </div>
 <div class="field"><label for="newGens">Variants to create</label>
   <input id="newGens" value="1" type="number" min="1" max="9">
-</div>
-<div class="field"><label for="newStatus">Status</label>
-  <select id="newStatus"><option value="pending">pending</option><option value="curated">curated</option></select>
 </div>
 <div class="modal-foot">
   <button class="btn" data-act="close" data-modal="createModal">Cancel</button>
@@ -1141,6 +1188,66 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 </div>
 </div>
 
+<div class="modal" id="fillModal">
+<div class="modal-inner">
+<h3>Fill unboarded scenes</h3>
+<div class="sp-current" id="fillIntro"></div>
+<div class="gen-opts">
+  <div class="field"><label for="fillScenes">Scenes</label><input id="fillScenes" placeholder="All unboarded — or e.g. 1-40" list="canonSceneList" autocomplete="off"></div>
+  <div class="field"><label for="fillMax">Scenes this run</label><input id="fillMax" type="number" min="1" value="10"></div>
+</div>
+<div class="hint" id="fillCost"></div>
+<div class="fill-progress" id="fillProgress"></div>
+<div id="fillResults"></div>
+<div class="modal-foot">
+  <span class="setups-foot-note">Added as pending storyboards. Nothing is rendered until you choose Generate.</span>
+  <button class="btn" data-act="close" data-modal="fillModal">Close</button>
+  <button class="btn" data-act="runFill" id="fillRunBtn">Suggest setups</button>
+  <button class="btn btn-accent" data-act="addFill" id="fillAddBtn" disabled>Add selected</button>
+</div>
+</div>
+</div>
+
+<div class="modal" id="lookModal">
+<div class="modal-inner">
+<h3>Project look</h3>
+<div class="field"><label for="lookText">Look</label>
+  <textarea id="lookText" rows="3" maxlength="600" placeholder="e.g. Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film."></textarea>
+  <div class="hint">Added to every new storyboard prompt, and given to Suggest setups. Leave blank for the original house style.</div>
+</div>
+<div class="field"><label for="lookAspect">Aspect ratio</label>
+  <input id="lookAspect" placeholder="2.39:1">
+  <div class="hint">Default for new storyboards, e.g. 2.39:1, 1.85:1, 16:9.</div>
+</div>
+<div class="modal-foot">
+  <button class="btn" data-act="close" data-modal="lookModal">Cancel</button>
+  <button class="btn btn-accent" data-act="saveLook">Save</button>
+</div>
+</div>
+</div>
+
+<div class="modal" id="genModal">
+<div class="modal-inner">
+<h3>Generate storyboards</h3>
+<div class="field"><label for="genScenes">Scenes</label>
+  <input id="genScenes" placeholder="All scenes — or e.g. 1-20, 45, 50A" list="canonSceneList" autocomplete="off">
+  <div class="hint">Ranges and single scenes, separated by commas. Leave blank for every scene.</div>
+</div>
+<label class="gen-check" id="genSelectedWrap"><input type="checkbox" id="genSelected"> <span id="genSelectedLabel">Only the selected storyboards</span></label>
+<label class="gen-check"><input type="checkbox" id="genMissing" checked> Only storyboards without an image (untick to render new versions)</label>
+<div class="gen-opts">
+  <div class="field"><label for="genLimit">At most</label><input id="genLimit" type="number" min="1" placeholder="no limit"></div>
+  <div class="field"><label for="genDlgQuality">Quality</label><select id="genDlgQuality"></select></div>
+  <div class="field" style="grid-column:1/-1"><label for="genDlgModel">Image model</label><select id="genDlgModel"></select></div>
+</div>
+<div class="gen-summary" id="genSummary"></div>
+<div class="modal-foot">
+  <button class="btn" data-act="close" data-modal="genModal">Cancel</button>
+  <button class="btn btn-accent" data-act="runGenerate" id="genRunBtn" disabled>Generate</button>
+</div>
+</div>
+</div>
+
 <div class="modal" id="setupsModal">
 <div class="modal-inner">
 <h3>Suggest setups</h3>
@@ -1229,7 +1336,6 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 <h3>Keyboard shortcuts</h3>
 <div class="kbd-list">
   <span><kbd>&uarr;</kbd> <kbd>&darr;</kbd></span><span>Move between storyboards</span>
-  <kbd>a</kbd><span>Approve selected storyboard</span>
   <kbd>g</kbd><span>Generate / regenerate selected storyboard</span>
   <kbd>e</kbd><span>Edit selected storyboard's image</span>
   <kbd>d</kbd><span>Duplicate selected storyboard</span>
@@ -1341,7 +1447,7 @@ const S = {
   selectedKeys: new Set(), // multi-select set for batch actions
   lastToggledKey: null, // anchor for shift+click range selection
   displayedKeys: [],    // current grid order, for keyboard navigation
-  sortCol: 'shot_number',
+  sortCol: 'board',   // scene order, then position within the scene
   sortDir: 1,
   shotView: 'grid',     // 'grid' (table) | 'board' (contact-sheet gallery)
   busyKeys: new Set(),  // shots with a generate/edit in flight
@@ -1386,8 +1492,8 @@ function setCarryOverModal(co){
     if (el) el.checked = (co && typeof co[f.key] === 'boolean') ? co[f.key] : true;
   });
 }
-const SHOT_COLS = ['shot_number','scene_number','status','characters','hero_tags','location','lens','generation_method','iteration_count','estimated_cost','verbatim_instructions','output_file'];
-const COL_LABELS = {shot_number:'#',scene_number:'Sc',status:'Status',characters:'Characters',hero_tags:'Heroes',location:'Location',lens:'Lens',generation_method:'Method',iteration_count:'v',estimated_cost:'$',verbatim_instructions:'Instructions',output_file:'File'};
+const SHOT_COLS = ['scene_number','shot_number','status','characters','hero_tags','location','lens','generation_method','iteration_count','estimated_cost','verbatim_instructions','output_file'];
+const COL_LABELS = {shot_number:'Shot',scene_number:'Scene',status:'Status',characters:'Characters',hero_tags:'Heroes',location:'Location',lens:'Lens',generation_method:'Method',iteration_count:'v',estimated_cost:'$',verbatim_instructions:'Instructions',output_file:'File'};
 const NUMERIC_COLS = new Set(['shot_number','scene_number','iteration_count','generation_number']);
 
 /* Duplicate output_file rows would otherwise collapse into one key, making
@@ -1925,7 +2031,7 @@ async function fetchProjects(){
   S.models = d.models || [];
   const qs = $('qualitySel'); qs.innerHTML = '';
   S.qualities.forEach(q => {
-    const o = document.createElement('option'); o.value = q; o.textContent = 'Quality: ' + q; qs.appendChild(o);
+    const o = document.createElement('option'); o.value = q; o.textContent = q + (qualityCost(q) ? ' · ' + qualityCost(q) : ''); qs.appendChild(o);
   });
   qs.value = S.settings.quality || 'medium';
   const ms = $('modelSel'); ms.innerHTML = '';
@@ -1941,6 +2047,7 @@ async function fetchCanon(){
     const d = await api('api/canon');
     S.canonScenes = d.scenes || [];
   } catch (e){ S.canonScenes = []; }
+  if ($('tabShots').classList.contains('active')) renderShots();   // board order follows the draft
   const dl = $('canonSceneList'); dl.innerHTML = '';
   S.canonScenes.forEach(sc => {
     const o = document.createElement('option');
@@ -1952,7 +2059,7 @@ async function fetchCanon(){
 function qualityCost(q){ return S.costs[q] || ''; }
 function fillQualitySelects(){
   const def = S.settings.quality || 'medium';
-  const defOpt = '<option value="">(Project default — ' + esc(def) +
+  const defOpt = '<option value="">Default — ' + esc(def) +
     (qualityCost(def) ? ' ' + esc(qualityCost(def)) : '') + ')</option>';
   const opts = defOpt + S.qualities.map(q =>
     '<option value="' + escA(q) + '">' + esc(q) +
@@ -2204,7 +2311,7 @@ function renderStats(){
     '<span><b>' + active + '</b> storyboards</span>' +
     '<span><b>' + refTotal + '</b> refs</span>' +
     '<span><b style="color:var(--green)">' + (c.generated || 0) + '</b> generated</span>' +
-    '<span><b style="color:var(--accent)">' + (c.approved || 0) + '</b> approved</span>';
+    '<span><b style="color:var(--accent)">' + (c.pending || 0) + '</b> to render</span>';
 }
 function updateBadges(){
   const active = S.shots.filter(s => s.status !== 'archived').length;
@@ -2258,14 +2365,46 @@ async function saveSetting(field, value){
 <script>
 /* ============ Shot grid ============ */
 function statusPill(st){
-  const known = ['pending','curated','generated','approved','edited','selected','archived'];
+  const known = ['pending','generated','edited','archived'];
   const cls = known.includes(st) ? 'st-' + st : 'st-pending';
   return '<span class="pill ' + cls + '">' + esc(st || 'pending') + '</span>';
 }
 function heroBadges(v){
   return splitTags(v).map(t => '<span class="badge">' + esc(heroLabel(t)) + '</span>').join('');
 }
+/* Board order: screenplay scene order (natural number order when there is
+   no draft), then scene_order within the scene, then shot ID. */
+function naturalScene(sc){
+  const m = sc.match(/^(\d+)(.*)$/);
+  return m ? [parseInt(m[1], 10), m[2]] : [1e9, sc];
+}
+function naturalLess(a, b){ return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]); }
+/* Draft scenes rank by their place in the draft. A scene the draft doesn't
+   have (cut, or no draft yet) sits just after the nearest draft scene that
+   comes before it numerically, so scene 14 stays between 12 and 15. */
+function sceneRank(sc){
+  sc = String(sc || '').trim().toUpperCase();
+  if (!sc) return [1e9, 0, ''];
+  if (!S._sceneRanks || S._sceneRanksFor !== S.canonScenes){
+    S._sceneRanks = new Map(S.canonScenes.map((x, i) => [String(x.id).toUpperCase(), i]));
+    S._sceneNatural = S.canonScenes.map((x, i) => [naturalScene(String(x.id).toUpperCase()), i]);
+    S._sceneRanksFor = S.canonScenes;
+  }
+  if (S._sceneRanks.has(sc)) return [S._sceneRanks.get(sc), 0, ''];
+  const nat = naturalScene(sc);
+  let after = -1;
+  for (const [k, i] of S._sceneNatural) if (naturalLess(k, nat) && i > after) after = i;
+  return [after + 0.5, nat[0], nat[1]];
+}
+function compareBoard(a, b){
+  const ra = sceneRank(a.s.scene_number), rb = sceneRank(b.s.scene_number);
+  for (let i = 0; i < 3; i++) if (ra[i] !== rb[i]) return ra[i] < rb[i] ? -1 : 1;
+  const oa = parseFloat(a.s.scene_order), ob = parseFloat(b.s.scene_order);
+  if ((oa || 0) !== (ob || 0)) return (isNaN(oa) ? 1e9 : oa) - (isNaN(ob) ? 1e9 : ob);
+  return (parseFloat(a.s.shot_number) || 0) - (parseFloat(b.s.shot_number) || 0);
+}
 function compareShots(a, b){
+  if (S.sortCol === 'board') return compareBoard(a, b) * S.sortDir;
   const col = S.sortCol;
   let av = a.s[col] || '', bv = b.s[col] || '';
   if (NUMERIC_COLS.has(col)){
@@ -2301,9 +2440,10 @@ function renderGrid(){
   S.displayedKeys = list.map(x => x.key);
   const active = S.shots.filter(s => s.status !== 'archived').length;
 
-  $('thead').innerHTML = '<tr><th style="width:44px"></th><th class="selcol"><input type="checkbox" class="selall" id="selAll" title="Select all" aria-label="Select all displayed storyboards"></th>' + SHOT_COLS.map(c =>
+  const canReorder = reorderAllowed();
+  $('thead').innerHTML = '<tr><th class="dragcol" title="' + escA(canReorder ? 'Drag ⠿ to change shot order' : REORDER_OFF_HINT) + '"></th><th style="width:44px"></th><th class="selcol"><input type="checkbox" class="selall" id="selAll" title="Select all" aria-label="Select all displayed storyboards"></th>' + SHOT_COLS.map(c =>
     '<th data-sort="' + c + '">' + (COL_LABELS[c] || c) +
-    (S.sortCol === c ? (S.sortDir > 0 ? ' ▴' : ' ▾') : '') + '</th>').join('') + '</tr>';
+    ((S.sortCol === c || (S.sortCol === 'board' && c === 'scene_number')) ? (S.sortDir > 0 ? ' ▴' : ' ▾') : '') + '</th>').join('') + '</tr>';
 
   if (!list.length){
     $('grid').innerHTML = '';
@@ -2329,6 +2469,8 @@ function renderGrid(){
     const thumb = s._frame_url
       ? '<td style="width:44px;padding:1px 4px"><img src="' + s._frame_url + '" width="40" height="22" loading="lazy" style="display:block;object-fit:cover;border-radius:2px"></td>'
       : '<td style="width:44px"></td>';
+    const grip = '<td class="dragcol"><span class="drag-handle' + (canReorder ? '" draggable="true" title="Drag to change shot order"' : ' off" title="' + escA(REORDER_OFF_HINT) + '"') +
+      ' aria-label="Reorder storyboard">⠿</span></td>';
     const chk = '<td class="selcol"><input type="checkbox" class="rowchk" data-key="' + escA(key) + '"' +
       (S.selectedKeys.has(key) ? ' checked' : '') + ' aria-label="Select storyboard"></td>';
     const cells = SHOT_COLS.map(c => {
@@ -2343,14 +2485,15 @@ function renderGrid(){
       if (c === 'output_file') return '<td class="mono">' + esc(v) + (s._frame_url ? ' 📷' : '') + '</td>';
       return '<td>' + esc(v) + '</td>';
     }).join('');
-    return '<tr draggable="true" data-key="' + escA(key) + '"' +
-      (S.selectedKey === key ? ' class="selected"' : '') + '>' + thumb + chk + cells + '</tr>';
+    return '<tr data-key="' + escA(key) + '"' +
+      (S.selectedKey === key ? ' class="selected"' : '') + '>' + grip + thumb + chk + cells + '</tr>';
   }).join('');
   $('count').textContent = list.length === active ? active + ' storyboards' : list.length + ' of ' + active + ' storyboards';
   updateSelectAllCheckbox();
   renderBatchBar();
 }
 function sortBy(c){
+  if (c === 'scene_number') c = 'board';   // the Scene header gives board order
   if (S.sortCol === c) S.sortDir = -S.sortDir; else { S.sortCol = c; S.sortDir = 1; }
   renderShots();
 }
@@ -2422,7 +2565,7 @@ function tileHtml(x){
   const s = x.s, key = x.key;
   // Prefer the 600px preview; fall back to the 200px grid thumb.
   const url = s._preview_url || s._frame_url || '';
-  const scShot = 'Sc ' + esc(s.scene_number || '—') + ' &middot; ' + esc(s.shot_number || '—');
+  const scShot = 'Sc ' + esc(s.scene_number || '—') + ' &middot; Shot ' + esc(s.shot_number || '—');
   const overlays = '<div class="ov ov-l"><span class="pill ov-pill">' + scShot + '</span></div>' +
     '<div class="ov ov-r">' + statusPill(s.status) + '</div>';
   const isSel = S.selectedKeys.has(key);
@@ -2439,8 +2582,7 @@ function tileHtml(x){
   const costBits = [s.estimated_cost, s.generation_method].filter(Boolean).map(v => esc(v)).join(' &middot; ');
   const cost = costBits ? '<div class="tile-cost">' + costBits + '</div>' : '';
   const hasImage = !!s._frame_url;
-  const acts = '<button data-tileact="approve" title="Approve">✓</button>' +
-    '<button data-tileact="edit" title="Edit image"' + (hasImage ? '' : ' disabled') + '>✎</button>' +
+  const acts = '<button data-tileact="edit" title="Edit image"' + (hasImage ? '' : ' disabled') + '>✎</button>' +
     '<button data-tileact="duplicate" title="Duplicate">⧉</button>' +
     '<button class="del" data-tileact="archive" title="Archive">⬇</button>';
   return '<div class="tile' + (S.selectedKey === key ? ' selected' : '') + '" data-key="' + escA(key) + '">' +
@@ -2540,8 +2682,7 @@ $('board').addEventListener('click', e => {
     e.stopPropagation();
     selectShot(key, true);
     const act = actBtn.getAttribute('data-tileact');
-    if (act === 'approve') setStatus('approved');
-    else if (act === 'edit') showEditPrompt();
+    if (act === 'edit') showEditPrompt();
     else if (act === 'duplicate') duplicateShot();
     else if (act === 'archive') archiveShot();
     return;
@@ -2613,26 +2754,9 @@ function renderBatchBar(){
   if (!n){ bar.style.display = 'none'; bar.innerHTML = ''; return; }
   bar.style.display = 'flex';
   bar.innerHTML = '<span class="sel-count">' + n + ' selected</span>' +
-    '<button class="btn btn-sm" data-batch="approve">Approve all</button>' +
     '<button class="btn btn-sm" data-batch="archive">Archive all</button>' +
     '<button class="btn btn-sm" data-batch="duplicate">Duplicate all</button>' +
-    '<select class="select" data-batch="setstatus" style="width:auto"><option value="">Set status…</option>' +
-      '<option value="approved">approved</option><option value="curated">curated</option>' +
-      '<option value="generated">generated</option><option value="edited">edited</option>' +
-      '<option value="selected">selected</option><option value="pending">pending</option></select>' +
     '<button class="btn btn-sm btn-ghost" data-batch="clear">Clear selection</button>';
-}
-async function batchApproveAll(){
-  const keys = [...S.selectedKeys];
-  if (!keys.length) return;
-  await batchOperation(keys, k => {
-    const found = shotByKey(k);
-    if (!found) return Promise.resolve();
-    const p = payloadFor(k);
-    if (!p) return Promise.resolve();
-    return api('api/update', Object.assign({field: 'status', value: 'approved'}, p));
-  });
-  refreshShots().then(() => clearMultiSelection());
 }
 async function batchArchiveAll(){
   const keys = [...S.selectedKeys];
@@ -2679,8 +2803,7 @@ $('batchBar').addEventListener('click', e => {
   const el = e.target.closest('[data-batch]');
   if (!el) return;
   const act = el.getAttribute('data-batch');
-  if (act === 'approve') batchApproveAll();
-  else if (act === 'archive') batchArchiveAll();
+  if (act === 'archive') batchArchiveAll();
   else if (act === 'duplicate') batchDuplicateAll();
   else if (act === 'clear') clearMultiSelection();
 });
@@ -2722,117 +2845,208 @@ $('grid').addEventListener('click', e => {
   const tr = e.target.closest('tr[data-key]');
   if (tr) selectShot(tr.getAttribute('data-key'));
 });
+/* Reordering: only the ⠿ grip starts a move (mouse drag or touch), so
+   scrolling and clicking rows never change the shot order. Allowed only when
+   the table is in shot order (# ascending); otherwise the visible order is a
+   different sort and saving it would renumber every shot to match. Every
+   move can be undone from the toast. */
+const REORDER_OFF_HINT = 'Show board order (click the Scene header) to reorder';
+function reorderAllowed(){ return S.sortCol === 'board' && S.sortDir === 1; }
+function reorderPayload(keys){
+  // Keep rows that have no output_file: address them by row_index instead of
+  // dropping them, so a partial reorder doesn't silently renumber them to the end.
+  return keys.map(k => {
+    const p = payloadFor(k);
+    if (!p) return null;
+    return p.output_file !== undefined ? p.output_file : {row_index: p.row_index};
+  }).filter(Boolean);
+}
+function sceneOfKey(k){
+  const f = shotByKey(k);
+  return f ? String(f.shot.scene_number || '').trim().toUpperCase() : null;
+}
+async function commitReorder(fromKey, toKey){
+  if (!fromKey || !toKey || fromKey === toKey || !reorderAllowed()) return;
+  const scene = sceneOfKey(fromKey);
+  if (scene !== sceneOfKey(toKey)){
+    toast('Storyboards move within their scene. To move one to another scene, change its scene.', {error: true});
+    return;
+  }
+  // Only this scene's visible storyboards change places; shot numbers never change.
+  const before = S.displayedKeys.filter(k => sceneOfKey(k) === scene);
+  const order = before.slice();
+  const from = order.indexOf(fromKey), to = order.indexOf(toKey);
+  if (from < 0 || to < 0) return;
+  order.splice(to, 0, order.splice(from, 1)[0]);
+  const previous = reorderPayload(before), files = reorderPayload(order);
+  try {
+    await api('api/reorder_scene', {order: files});
+    await refreshData();
+    toast('Scene ' + (scene || '(none)') + ' order saved', {actionLabel: 'Undo', onAction: async () => {
+      try { await api('api/reorder_scene', {order: previous}); await refreshData(); toast('Order restored'); }
+      catch (err){ toast(err.message, {error: true}); }
+    }});
+  } catch (err){ toast(err.message, {error: true}); }
+}
+function clearDropMarks(){
+  document.querySelectorAll('#grid tr').forEach(tr => tr.classList.remove('dragging', 'drop-target'));
+}
+
+/* List / preview divider */
+(function(){
+  const bar = $('splitBar'), viewer = $('viewer'), toggle = $('splitToggle');
+  const store = {
+    get: k => { try { return localStorage.getItem(k); } catch (_) { return null; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} },
+  };
+  function setHidden(hidden){
+    viewer.classList.toggle('collapsed', hidden);
+    toggle.textContent = hidden ? 'Show preview' : 'Hide preview';
+    toggle.setAttribute('aria-expanded', String(!hidden));
+    store.set('sd.previewHidden', hidden ? '1' : '');
+  }
+  function setHeight(px){
+    const col = viewer.parentElement.getBoundingClientRect();
+    const max = Math.max(160, col.height - 160);   // always leave the list room
+    const h = Math.round(Math.min(max, Math.max(120, px)));
+    viewer.style.height = h + 'px';
+    viewer.classList.add('sized');
+    return h;
+  }
+  const saved = parseInt(store.get('sd.previewHeight'), 10);
+  if (saved) setHeight(saved);
+  setHidden(store.get('sd.previewHidden') === '1');
+  toggle.addEventListener('click', e => { e.stopPropagation(); setHidden(!viewer.classList.contains('collapsed')); });
+  bar.addEventListener('dblclick', e => { if (e.target !== toggle) setHidden(!viewer.classList.contains('collapsed')); });
+  let drag = null;
+  bar.addEventListener('pointerdown', e => {
+    if (e.target === toggle || e.button > 0) return;
+    e.preventDefault();
+    if (viewer.classList.contains('collapsed')) setHidden(false);
+    drag = {y: e.clientY, h: viewer.getBoundingClientRect().height};
+    bar.classList.add('dragging');
+    bar.setPointerCapture(e.pointerId);
+  });
+  bar.addEventListener('pointermove', e => {
+    if (drag) setHeight(drag.h + (drag.y - e.clientY));
+  });
+  const end = () => {
+    if (!drag) return;
+    drag = null;
+    bar.classList.remove('dragging');
+    store.set('sd.previewHeight', String(Math.round(viewer.getBoundingClientRect().height)));
+  };
+  bar.addEventListener('pointerup', end);
+  bar.addEventListener('pointercancel', end);
+})();
+
+/* Mouse: native drag, started only from an enabled grip */
 let dragKey = null;
 $('grid').addEventListener('dragstart', e => {
-  const tr = e.target.closest('tr[data-key]');
-  if (!tr) return;
+  const grip = e.target.closest && e.target.closest('.drag-handle:not(.off)');
+  const tr = grip && grip.closest('tr[data-key]');
+  if (!tr){ e.preventDefault(); return; }
   dragKey = tr.getAttribute('data-key');
   tr.classList.add('dragging');
   e.dataTransfer.setData('text/plain', '');
   e.dataTransfer.effectAllowed = 'move';
+  try { e.dataTransfer.setDragImage(tr, 16, 12); } catch (_) {}
 });
-$('grid').addEventListener('dragend', () => {
-  document.querySelectorAll('#grid tr').forEach(tr => tr.classList.remove('dragging','drop-target'));
-});
+$('grid').addEventListener('dragend', () => { dragKey = null; clearDropMarks(); });
 $('grid').addEventListener('dragover', e => {
+  if (!dragKey) return;
   e.preventDefault();
   const tr = e.target.closest('tr[data-key]');
   document.querySelectorAll('#grid tr.drop-target').forEach(t => t.classList.remove('drop-target'));
   if (tr && tr.getAttribute('data-key') !== dragKey) tr.classList.add('drop-target');
 });
-$('grid').addEventListener('drop', async e => {
+$('grid').addEventListener('drop', e => {
+  if (!dragKey) return;
   e.preventDefault();
   const tr = e.target.closest('tr[data-key]');
-  if (!tr || !dragKey) return;
-  const targetKey = tr.getAttribute('data-key');
-  if (targetKey === dragKey) return;
-  const order = S.displayedKeys.slice();
-  const from = order.indexOf(dragKey), to = order.indexOf(targetKey);
-  if (from < 0 || to < 0) return;
-  order.splice(to, 0, order.splice(from, 1)[0]);
-  // Keep rows that have no output_file: address them by row_index instead of
-  // dropping them, so a partial reorder doesn't silently renumber them to the end.
-  const files = order.map(k => {
-    const p = payloadFor(k);
-    if (!p) return null;
-    return p.output_file !== undefined ? p.output_file : {row_index: p.row_index};
-  }).filter(Boolean);
+  const from = dragKey;
   dragKey = null;
-  // Filtered view → reorder only within the visible subset (rows keep the
-  // numbers the subset already owned); unfiltered → global renumbering.
-  const filtered = !!(($('search').value || '').trim() || $('statusFilter').value || $('sceneFilter').value);
-  try {
-    await api(filtered ? 'api/reorder' : 'api/reorder_all', {order: files});
-    S.sortCol = 'shot_number'; S.sortDir = 1;
-    await refreshData();
-    toast('Order saved');
-  } catch (err){ toast(err.message, {error: true}); }
+  clearDropMarks();
+  if (tr) commitReorder(from, tr.getAttribute('data-key'));
 });
 
-/* Touch reorder for mobile/tablet */
-let touchDragRow = null, touchStartY = 0, touchCurrentY = 0;
+/* Touch: a finger on the grip drags the row; anywhere else scrolls as normal.
+   Near the top/bottom edge of the scroll area the list scrolls along. */
+const touchDrag = {row: null, startY: 0, x: 0, y: 0, scroller: null, raf: 0};
+function scrollParent(el){
+  for (let n = el && el.parentElement; n; n = n.parentElement){
+    const oy = getComputedStyle(n).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && n.scrollHeight > n.clientHeight) return n;
+  }
+  return document.scrollingElement;
+}
+function touchTargetRow(){
+  const el = document.elementFromPoint(touchDrag.x, touchDrag.y);
+  const tr = el && el.closest('#grid tr[data-key]');
+  return tr && tr !== touchDrag.row ? tr : null;
+}
+function touchAutoScroll(){
+  if (!touchDrag.row) return;
+  const box = touchDrag.scroller.getBoundingClientRect();
+  const top = Math.max(box.top, 0), bottom = Math.min(box.bottom, window.innerHeight);
+  const edge = 56;
+  let dy = 0;
+  if (touchDrag.y < top + edge) dy = -Math.ceil((top + edge - touchDrag.y) / 4);
+  else if (touchDrag.y > bottom - edge) dy = Math.ceil((touchDrag.y - (bottom - edge)) / 4);
+  if (dy){
+    const before = touchDrag.scroller.scrollTop;
+    touchDrag.scroller.scrollTop += dy;
+    touchDrag.startY -= touchDrag.scroller.scrollTop - before;
+    paintTouchDrag();
+  }
+  touchDrag.raf = requestAnimationFrame(touchAutoScroll);
+}
+function paintTouchDrag(){
+  const row = touchDrag.row;
+  row.style.transform = 'translateY(' + (touchDrag.y - touchDrag.startY) + 'px)';
+  document.querySelectorAll('#grid tr.drop-target').forEach(t => t.classList.remove('drop-target'));
+  const target = touchTargetRow();
+  if (target) target.classList.add('drop-target');
+}
+function endTouchDrag(){
+  cancelAnimationFrame(touchDrag.raf);
+  const row = touchDrag.row;
+  if (row){ row.style.transform = ''; row.style.zIndex = ''; row.style.position = ''; row.style.pointerEvents = ''; }
+  clearDropMarks();
+  touchDrag.row = null;
+  return row;
+}
 $('grid').addEventListener('touchstart', e => {
-  const tr = e.target.closest('tr[data-key]');
-  if (!tr || e.target.closest('.rowchk')){ touchDragRow = null; return; }
-  touchDragRow = tr;
-  touchStartY = e.touches[0].clientY;
-  touchCurrentY = touchStartY;
+  const grip = e.target.closest('.drag-handle:not(.off)');
+  if (!grip || e.touches.length !== 1) return;   // not the grip: let the page scroll
+  e.preventDefault();
+  const row = grip.closest('tr[data-key]');
+  touchDrag.row = row;
+  touchDrag.x = e.touches[0].clientX;
+  touchDrag.y = touchDrag.startY = e.touches[0].clientY;
+  touchDrag.scroller = scrollParent(row);
+  row.style.position = 'relative';
+  row.style.zIndex = '5';
+  // The row follows the finger; without this, hit-testing under the finger
+  // finds the dragged row itself instead of the drop target.
+  row.style.pointerEvents = 'none';
+  row.classList.add('dragging');
+  touchDrag.raf = requestAnimationFrame(touchAutoScroll);
 }, {passive: false});
 $('grid').addEventListener('touchmove', e => {
-  if (!touchDragRow) return;
+  if (!touchDrag.row) return;
   e.preventDefault();
-  touchCurrentY = e.touches[0].clientY;
-  const dy = touchCurrentY - touchStartY;
-  // Show visual feedback
-  touchDragRow.style.transform = 'translateY(' + dy + 'px)';
-  touchDragRow.style.zIndex = '5';
-  touchDragRow.style.position = 'relative';
-  touchDragRow.classList.add('dragging');
-  // Highlight drop target
-  document.querySelectorAll('#grid tr.drop-target').forEach(t => t.classList.remove('drop-target'));
-  const target = document.elementFromPoint(e.touches[0].clientX, touchCurrentY);
-  if (target){
-    const targetTr = target.closest('tr[data-key]');
-    if (targetTr && targetTr !== touchDragRow) targetTr.classList.add('drop-target');
-  }
+  touchDrag.x = e.touches[0].clientX;
+  touchDrag.y = e.touches[0].clientY;
+  paintTouchDrag();
 }, {passive: false});
-$('grid').addEventListener('touchend', async e => {
-  if (!touchDragRow) return;
-  // Reset visual state
-  touchDragRow.style.transform = '';
-  touchDragRow.style.zIndex = '';
-  touchDragRow.style.position = '';
-  document.querySelectorAll('#grid tr').forEach(tr => tr.classList.remove('dragging','drop-target'));
-  const dy = touchCurrentY - touchStartY;
-  const row = touchDragRow;
-  touchDragRow = null;
-  // Only trigger if dragged more than 15px
-  if (Math.abs(dy) < 15) return;
-  dragKey = row.getAttribute('data-key');
-  const target = document.elementFromPoint(50, touchCurrentY);
-  if (!target) return;
-  const targetTr = target.closest('tr[data-key]');
-  if (!targetTr || targetTr === row) return;
-  const targetKey = targetTr.getAttribute('data-key');
-  if (targetKey === dragKey) return;
-  const order = S.displayedKeys.slice();
-  const from = order.indexOf(dragKey), to = order.indexOf(targetKey);
-  if (from < 0 || to < 0) return;
-  order.splice(to, 0, order.splice(from, 1)[0]);
-  const files = order.map(k => {
-    const p = payloadFor(k);
-    if (!p) return null;
-    return p.output_file !== undefined ? p.output_file : {row_index: p.row_index};
-  }).filter(Boolean);
-  dragKey = null;
-  const filtered = !!(($('search').value || '').trim() || $('statusFilter').value || $('sceneFilter').value);
-  try {
-    await api(filtered ? 'api/reorder' : 'api/reorder_all', {order: files});
-    S.sortCol = 'shot_number'; S.sortDir = 1;
-    await refreshData();
-    toast('Order saved');
-  } catch (err){ toast(err.message, {error: true}); }
+$('grid').addEventListener('touchend', () => {
+  if (!touchDrag.row) return;
+  const target = touchTargetRow();
+  const row = endTouchDrag();
+  if (target) commitReorder(row.getAttribute('data-key'), target.getAttribute('data-key'));
 });
+$('grid').addEventListener('touchcancel', () => { if (touchDrag.row) endTouchDrag(); });
 
 /* ============ Consistency contact sheet ============ */
 const HERO_KEYWORD_STOP_WORDS = new Set([
@@ -2891,7 +3105,7 @@ function consistencyCardHtml(s, key, hero){
     : '<span class="pill c-drift" title="curated_description does not mention the hero description keywords">check</span>';
   return '<div class="c-card" data-key="' + escA(key) + '">' +
     '<div class="c-thumb">' + thumb +
-      '<div class="c-ov"><span class="pill c-shot">#' + esc(s.shot_number || '—') + '</span>' + drift + '</div>' +
+      '<div class="c-ov"><span class="pill c-shot">Shot ' + esc(s.shot_number || '—') + '</span>' + drift + '</div>' +
     '</div>' +
     '<div class="c-body">' +
       '<div class="c-scene">Scene ' + esc(s.scene_number || '—') + ' &middot; ' + statusPill(s.status) + '</div>' +
@@ -3015,7 +3229,7 @@ function selectShot(key, keepScroll){
   } else {
     img.style.display = 'none'; img.src = '';
     $('viewerEmpty').style.display = 'block';
-    $('viewerEmpty').innerHTML = (s.status === 'pending' || s.status === 'curated')
+    $('viewerEmpty').innerHTML = (s.status === 'pending')
       ? 'No image yet — press <b>Generate</b> (or <kbd>g</kbd>) to render this storyboard.'
       : 'Image file not found on disk: <span class="mono">' + esc(s.output_file || '?') + '</span>';
   }
@@ -3041,7 +3255,6 @@ function selectShot(key, keepScroll){
   $('genBtn').style.display = (!hasImage) ? 'inline-block' : 'none';
   $('regenBtn').style.display = hasImage ? 'inline-block' : 'none';
   $('editBtn').style.display = hasImage ? 'inline-block' : 'none';
-  $('statusSelect').value = '';
   $('viewerActions').style.display = 'flex';
   syncBusyUI();
   if (!keepScroll){
@@ -3266,7 +3479,8 @@ const GEN_BATCH_CONCURRENCY = 5;
    entering 'running', then settling 'done'/'failed'). `results` is a fresh
    copy of the per-shot status list in ORIGINAL INPUT ORDER — each entry is
    {key, status, output_file, error}. Returns {ok, fail, files, results}. */
-async function batchGenerate(shots, concurrency, onProgress, batchId){
+async function batchGenerate(shots, concurrency, onProgress, batchId, opts){
+  opts = opts || {};
   let ok = 0, fail = 0;
   const files = [];
   const total = shots.length;
@@ -3286,8 +3500,10 @@ async function batchGenerate(shots, concurrency, onProgress, batchId){
       r.status = 'running';
       report();
       try {
-        const quality = $('genQualitySel').value;   // '' = project default
-        const model = $('genModelSel').value || DEFAULT_IMAGE_MODEL;
+        // The Generate dialog passes its own choices; otherwise the
+        // viewer's "This render" selectors apply.
+        const quality = opts.quality !== undefined ? opts.quality : $('genQualitySel').value;   // '' = project default
+        const model = opts.model || $('genModelSel').value || DEFAULT_IMAGE_MODEL;
         const body = Object.assign({model}, p);
         if (quality) body.quality = quality;
         if (batchId){
@@ -3315,7 +3531,8 @@ async function batchGenerate(shots, concurrency, onProgress, batchId){
    #bpModal, minus the blocking. Returns batchGenerate's
    {ok, fail, files, results} — callers (genAll, createShot) still
    destructure {ok, fail, files}. */
-async function runBatchGenerate(shots){
+async function runBatchGenerate(shots, opts){
+  opts = opts || {};
   const total = shots.length;
   const rows = shots.map((s, i) => {
     const key = keyFor(s, S.shots.indexOf(s));
@@ -3348,8 +3565,8 @@ async function runBatchGenerate(shots){
         kind: 'generate_all',
         files: queuedFiles,
         title: titleFor(null),
-        quality: $('genQualitySel').value || S.settings.quality || 'medium',
-        model: $('genModelSel').value || DEFAULT_IMAGE_MODEL
+        quality: (opts.quality !== undefined ? opts.quality : $('genQualitySel').value) || S.settings.quality || 'medium',
+        model: opts.model || $('genModelSel').value || DEFAULT_IMAGE_MODEL
       });
       batchId = start.job_id;
     }
@@ -3370,7 +3587,7 @@ async function runBatchGenerate(shots){
                      r.status === 'running' ? 'Generating…' : 'Pending';
       });
       dockRender();
-    }, batchId);
+    }, batchId, opts);
 
     dockFinish(jobId, {
       title: 'Generation complete',
@@ -3384,7 +3601,7 @@ async function runBatchGenerate(shots){
           .map(r => { const f = shotByKey(r.key); return f ? f.shot : null; })
           .filter(Boolean);
         if (!failedShots.length) return;
-        await runBatchGenerate(failedShots);
+        await runBatchGenerate(failedShots, opts);
         await refreshData();
       } : null
     });
@@ -3441,7 +3658,7 @@ async function createShot(){
   if (!fname || fname.indexOf('_NN_') >= 0) fname = filePrefix() + '_custom_' + Date.now() + '_v1.png';
   const lens = $('newLens').value.trim() || '28mm';
   const gens = Math.min(9, Math.max(1, parseInt($('newGens').value, 10) || 1));
-  const status = $('newStatus').value;
+  const status = 'pending';
   const heroTags = $('newHeroes').value.trim();
   closeModal('createModal');
   try {
@@ -5031,7 +5248,240 @@ async function importScreenplay(){
   }
 }
 
+/* ============ Fill unboarded scenes ============ */
+/* Runs in the foreground: one suggestion per scene, two at a time, with a
+   Stop button. The user reviews every scene before anything is added, and
+   nothing is rendered. */
+S.fill = {running: false, stop: false};
+function unboardedScenes(){
+  const boarded = new Set(S.shots.filter(s => s.status !== 'archived')
+    .map(s => String(s.scene_number || '').trim().toUpperCase()));
+  return S.canonScenes.filter(x => !boarded.has(String(x.id).toUpperCase()));
+}
+function fillTargets(){
+  const match = sceneMatcher($('fillScenes').value);
+  const max = Math.max(1, parseInt($('fillMax').value, 10) || 10);
+  return unboardedScenes().filter(x => match(x.id)).slice(0, max);
+}
+function updateFillPlan(){
+  const all = unboardedScenes(), targets = fillTargets();
+  $('fillIntro').textContent = S.canonScenes.length
+    ? plural(all.length, 'scene') + ' of ' + S.canonScenes.length + ' in the draft ' + (all.length === 1 ? 'has' : 'have') + ' no storyboards.'
+    : 'Import a screenplay first (📜 Screenplay) — this works from the draft\'s scenes.';
+  $('fillCost').textContent = targets.length
+    ? 'This run: ' + plural(targets.length, 'scene') + ' (' + idList(targets.map(x => x.id), 20) + '). Suggestions cost about a cent a scene; images cost nothing until you generate them.'
+    : 'No unboarded scenes match.';
+  $('fillRunBtn').disabled = S.fill.running || !targets.length;
+}
+function updateFillCount(){
+  const n = $('fillResults').querySelectorAll('.setup-item input[type=checkbox]:checked').length;
+  $('fillAddBtn').disabled = !n || S.fill.running;
+  $('fillAddBtn').textContent = n ? 'Add ' + plural(n, 'storyboard') : 'Add selected';
+}
+wireSetupList($('fillResults'), updateFillCount);
+['fillScenes', 'fillMax'].forEach(id => $(id).addEventListener('input', updateFillPlan));
+function openFill(){
+  if (!S.fill.running){ $('fillResults').innerHTML = ''; $('fillProgress').textContent = ''; }
+  openModal('fillModal');
+  updateFillPlan();
+  updateFillCount();
+}
+async function runFill(){
+  if (S.fill.running){ S.fill.stop = true; $('fillRunBtn').textContent = 'Stopping…'; return; }
+  const targets = fillTargets();
+  if (!targets.length) return;
+  S.fill = {running: true, stop: false};
+  $('fillRunBtn').disabled = false;
+  $('fillRunBtn').textContent = 'Stop';
+  $('fillResults').innerHTML = '';
+  let done = 0, cursor = 0;
+  const progress = () => { $('fillProgress').textContent = 'Suggested ' + done + ' of ' + targets.length + ' scenes' + (S.fill.stop ? ' — stopping' : '…'); };
+  progress();
+  const worker = async () => {
+    while (cursor < targets.length && !S.fill.stop){
+      const sc = targets[cursor++];
+      const box = document.createElement('div');
+      box.className = 'fill-scene';
+      box.dataset.scene = sc.id;
+      box.innerHTML = '<h4><span class="sc">' + esc(sc.id) + '</span>' + esc(sc.label) + '</h4><div class="setup-reason">Reading…</div>';
+      $('fillResults').appendChild(box);
+      try {
+        const d = await api('api/screenplay/setups', {scene: sc.id});
+        box.querySelector('.setup-reason').textContent = d.reason || '';
+        box.insertAdjacentHTML('beforeend', '<div class="setup-list">' + (d.setups.length ? d.setups.map(setupItemHtml).join('') : '<div class="empty-state">No setups suggested.</div>') + '</div>');
+      } catch (e){
+        box.querySelector('.setup-reason').outerHTML = '<div class="fill-err">' + esc(e.message) + '</div>';
+      }
+      done++;
+      progress();
+      updateFillCount();
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  S.fill.running = false;
+  $('fillProgress').textContent = 'Suggested ' + done + ' of ' + targets.length + ' scenes' + (S.fill.stop ? ' (stopped)' : '') + '. Untick or edit, then add.';
+  $('fillRunBtn').textContent = 'Suggest setups';
+  updateFillPlan();
+  updateFillCount();
+}
+async function addFill(){
+  const scenes = [...$('fillResults').querySelectorAll('.fill-scene')]
+    .map(box => ({scene: box.dataset.scene, setups: collectSetups(box)}))
+    .filter(x => x.setups.length);
+  if (!scenes.length) return;
+  if (scenes.some(x => x.setups.some(y => !y.instructions))) return toast('Every selected setup needs instructions', {error: true});
+  $('fillAddBtn').disabled = true;
+  let added = 0;
+  const failed = [];
+  for (const x of scenes){
+    try {
+      const d = await api('api/screenplay/setups/create', {scene: x.scene, setups: x.setups});
+      added += d.created.length;
+      $('fillResults').querySelector('.fill-scene[data-scene="' + CSS.escape(x.scene) + '"]').remove();
+    } catch (e){ failed.push(x.scene + ': ' + e.message); }
+  }
+  await refreshData();
+  updateFillPlan();
+  updateFillCount();
+  toast('Added ' + plural(added, 'storyboard') + ' in ' + plural(scenes.length - failed.length, 'scene') + ' — pending, not rendered' +
+    (failed.length ? '. Failed: ' + failed.join('; ') : ''), failed.length ? {error: true} : {});
+  if (!$('fillResults').children.length) closeModal('fillModal');
+}
+
+/* ============ Project look ============ */
+function openLook(){
+  $('lookText').value = S.settings.look || '';
+  $('lookAspect').value = S.settings.aspect_ratio || '';
+  openModal('lookModal');
+  $('lookText').focus();
+}
+async function saveLook(){
+  try {
+    const look = $('lookText').value.trim(), aspect = $('lookAspect').value.trim();
+    if (look !== (S.settings.look || '')) await api('api/project_update', {field: 'look', value: look});
+    if (aspect !== (S.settings.aspect_ratio || '')) await api('api/project_update', {field: 'aspect_ratio', value: aspect});
+    S.settings.look = look; S.settings.aspect_ratio = aspect;
+    closeModal('lookModal');
+    toast('Project look saved — new storyboards and setup suggestions use it');
+  } catch (e){ toast(e.message, {error: true}); }
+}
+
+/* ============ Generate dialog ============ */
+/* "1-20, 45, 50A" -> predicate on a scene number. A range matches by the
+   number part, so 12A is inside 1-20. Blank means every scene. */
+function sceneMatcher(spec){
+  const parts = String(spec || '').split(',').map(x => x.trim().toUpperCase()).filter(Boolean);
+  if (!parts.length) return () => true;
+  const singles = new Set(), ranges = [];
+  for (const part of parts){
+    const m = part.match(/^(\d+)\s*[-–]\s*(\d+)$/);
+    if (m) ranges.push([+m[1], +m[2]].sort((a, b) => a - b)); else singles.add(part);
+  }
+  return sc => {
+    sc = String(sc || '').trim().toUpperCase();
+    if (singles.has(sc)) return true;
+    const n = parseInt(sc, 10);
+    return !isNaN(n) && ranges.some(([a, b]) => n >= a && n <= b);
+  };
+}
+function generateCandidates(){
+  const inScene = sceneMatcher($('genScenes').value);
+  const onlySel = $('genSelected').checked && S.selectedKeys.size;
+  const missing = $('genMissing').checked;
+  let list = displayedShotsInBoardOrder().filter(({s, key}) =>
+    s.status !== 'archived' && inScene(s.scene_number) &&
+    (!onlySel || S.selectedKeys.has(key)) && (!missing || !s._frame_url));
+  const limit = parseInt($('genLimit').value, 10);
+  if (limit > 0) list = list.slice(0, limit);
+  return list;
+}
+function displayedShotsInBoardOrder(){
+  return S.shots.map((s, i) => ({s, i, key: keyFor(s, i)})).sort(compareBoard);
+}
+function costNumber(q){ return parseFloat(String(qualityCost(q) || '').replace(/[^0-9.]/g, '')) || 0; }
+function updateGenSummary(){
+  const list = generateCandidates();
+  const q = $('genDlgQuality').value || S.settings.quality || 'medium';
+  const each = costNumber(q);
+  const scenes = [...new Set(list.map(x => x.s.scene_number || '—'))];
+  $('genSummary').innerHTML = list.length
+    ? '<b>' + plural(list.length, 'storyboard') + '</b> in ' + plural(scenes.length, 'scene') +
+      (each ? ' · est. <b>$' + (each * list.length).toFixed(2) + '</b> total ($' + each.toFixed(2) + ' each at ' + esc(q) + ')' : '') +
+      '<div class="gen-scenes">Scenes: ' + esc(idList(scenes, 40)) + '</div>'
+    : 'Nothing to generate with these options.';
+  $('genRunBtn').disabled = !list.length;
+  $('genRunBtn').textContent = list.length ? 'Generate ' + list.length : 'Generate';
+}
+function openGenerate(){
+  const n = S.selectedKeys.size;
+  $('genSelectedWrap').style.display = n ? '' : 'none';
+  $('genSelected').checked = !!n;
+  // Picking storyboards by hand usually means "render these", images or not.
+  $('genMissing').checked = !n;
+  $('genScenes').value = '';
+  $('genLimit').value = '';
+  $('genSelectedLabel').textContent = 'Only the ' + plural(n, 'selected storyboard');
+  const qs = (S.qualities || ['low', 'medium', 'high']);
+  const defQ = S.settings.quality || 'medium';
+  $('genDlgQuality').innerHTML = qs.map(q => '<option value="' + escA(q) + '"' + (q === defQ ? ' selected' : '') + '>' +
+    esc(q) + (qualityCost(q) ? ' — ' + esc(qualityCost(q)) + ' each' : '') + (q === defQ ? ' (default)' : '') + '</option>').join('');
+  const defM = S.settings.model || DEFAULT_IMAGE_MODEL;
+  $('genDlgModel').innerHTML = (S.models || []).map(m => '<option value="' + escA(m.id) + '"' + (m.id === defM ? ' selected' : '') + '>' +
+    esc(m.label) + (m.id === defM ? ' (default)' : '') + '</option>').join('');
+  openModal('genModal');
+  updateGenSummary();
+  $('genScenes').focus();
+}
+['genScenes', 'genLimit'].forEach(id => $(id).addEventListener('input', updateGenSummary));
+['genSelected', 'genMissing', 'genDlgQuality', 'genDlgModel'].forEach(id => $(id).addEventListener('change', updateGenSummary));
+async function runGenerate(){
+  const list = generateCandidates();
+  if (!list.length) return;
+  const quality = $('genDlgQuality').value, model = $('genDlgModel').value;
+  closeModal('genModal');
+  const {ok, fail, files} = await runBatchGenerate(list.map(x => x.s), {quality, model});
+  toast('Generated: ' + ok + ' ok' + (fail ? ', ' + fail + ' failed' : ''), fail && !ok ? {error: true} : {});
+  await refreshData();
+  if (files[0] && shotByKey(files[0])) selectShot(files[0]);
+}
+
 /* ============ Automatic setups ============ */
+function setupItemHtml(x, i){
+  return '<div class="setup-item" data-i="' + i + '">' +
+    '<div class="setup-head"><input type="checkbox" checked aria-label="Include this setup">' +
+    '<span>' + esc([x.framing, x.characters.join(', ')].filter(Boolean).join(' · ') || 'Setup ' + (i + 1)) + '</span>' +
+    '<span class="beat">' + esc(x.beat || '') + '</span>' +
+    '<input class="setup-lens" value="' + escA(x.lens || '') + '" placeholder="lens" aria-label="Lens"></div>' +
+    '<textarea aria-label="Instructions">' + esc(x.instructions) + '</textarea>' +
+    '<div class="setup-heroes"><span>Keeps consistent:</span>' + ((x.heroes || []).length
+      ? x.heroes.map(h => '<span class="hero-chip" data-hero-id="' + escA(h.id) + '">' + esc(h.name) +
+          '<button type="button" data-unhero title="Don\'t tag this asset" aria-label="Remove ' + escA(h.name) + '">×</button></span>').join('')
+      : '<span>no hero assets matched</span>') + '</div>' +
+    '<input type="hidden" class="setup-chars" value="' + escA(x.characters.join('|')) + '">' +
+  '</div>';
+}
+function collectSetups(container){
+  return [...container.querySelectorAll('.setup-item')]
+    .filter(el => el.querySelector('input[type=checkbox]').checked)
+    .map(el => ({
+      instructions: el.querySelector('textarea').value.trim(),
+      lens: el.querySelector('.setup-lens').value.trim(),
+      characters: el.querySelector('.setup-chars').value.split('|').filter(Boolean),
+      heroes: [...el.querySelectorAll('.hero-chip')].map(c => c.getAttribute('data-hero-id')),
+    }));
+}
+function wireSetupList(container, onChange){
+  container.addEventListener('change', e => {
+    if (e.target.type !== 'checkbox') return;
+    const item = e.target.closest('.setup-item');
+    if (item) item.classList.toggle('off', !e.target.checked);
+    onChange();
+  });
+  container.addEventListener('click', e => {
+    const x = e.target.closest('[data-unhero]');
+    if (x) x.closest('.hero-chip').remove();
+  });
+}
 function openSetups(scene){
   $('setupScene').value = scene || '';
   $('setupReason').textContent = '';
@@ -5058,7 +5508,7 @@ function updateSetupCount(){
   $('setupList').querySelectorAll('.setup-item').forEach(el =>
     el.classList.toggle('off', !el.querySelector('input[type=checkbox]').checked));
 }
-$('setupList').addEventListener('change', e => { if (e.target.type === 'checkbox') updateSetupCount(); });
+wireSetupList($('setupList'), updateSetupCount);
 async function runSetups(){
   const scene = $('setupScene').value.trim();
   if (!scene) return toast('Pick a scene first', {error: true});
@@ -5073,15 +5523,7 @@ async function runSetups(){
     S.setupScene = d.scene;
     $('setupReason').textContent = (d.reason || '') +
       (d.existing ? ' (' + plural(d.existing, 'existing storyboard') + ' taken into account.)' : '');
-    $('setupList').innerHTML = d.setups.length ? d.setups.map((x, i) =>
-      '<div class="setup-item" data-i="' + i + '">' +
-        '<div class="setup-head"><input type="checkbox" checked aria-label="Include this setup">' +
-        '<span>' + esc([x.framing, x.characters.join(', ')].filter(Boolean).join(' · ') || 'Setup ' + (i + 1)) + '</span>' +
-        '<span class="beat">' + esc(x.beat || '') + '</span>' +
-        '<input class="setup-lens" value="' + escA(x.lens || '') + '" placeholder="lens" aria-label="Lens"></div>' +
-        '<textarea aria-label="Instructions">' + esc(x.instructions) + '</textarea>' +
-        '<input type="hidden" class="setup-chars" value="' + escA(x.characters.join('|')) + '">' +
-      '</div>').join('')
+    $('setupList').innerHTML = d.setups.length ? d.setups.map(setupItemHtml).join('')
       : '<div class="empty-state">No new setups suggested for this scene.</div>';
     updateSetupCount();
   } catch (e){
@@ -5093,13 +5535,7 @@ async function runSetups(){
   }
 }
 async function addSetups(){
-  const items = [...$('setupList').querySelectorAll('.setup-item')]
-    .filter(el => el.querySelector('input[type=checkbox]').checked)
-    .map(el => ({
-      instructions: el.querySelector('textarea').value.trim(),
-      lens: el.querySelector('.setup-lens').value.trim(),
-      characters: el.querySelector('.setup-chars').value.split('|').filter(Boolean),
-    }));
+  const items = collectSetups($('setupList'));
   if (items.some(x => !x.instructions)) return toast('Every selected setup needs instructions', {error: true});
   if (!items.length) return;
   $('setupAddBtn').disabled = true;
@@ -5152,21 +5588,15 @@ const ACTIONS = {
     $('projName').focus();
   },
   createProject,
-  genAll: async () => {
-    const pending = S.shots.filter(s => s.status !== 'archived' && !s._frame_url);
-    if (!pending.length) { toast('All storyboards already have images', {error: true}); return; }
-    // Use the same quality/model the batch will send so the estimate matches reality.
-    const q = $('genQualitySel').value || S.settings.quality || 'medium';
-    const cost = qualityCost(q);
-    const model = $('genModelSel').value || DEFAULT_IMAGE_MODEL;
-    const modelLabel = (S.models.find(m => m.id === model) || {}).label || model;
-    if (!await confirmDlg('Generate ' + pending.length + ' storyboard' + (pending.length === 1 ? '' : 's') + ' at ' + q + ' quality with ' + modelLabel + (cost ? ' — est. ' + cost + ' each' : '') + '?', 'Generate All')) return;
-    // Parallel batches of GEN_BATCH_CONCURRENCY (matches backend GEN_CONCURRENCY).
-    const {ok, fail, files} = await runBatchGenerate(pending);
-    toast('Generated: ' + ok + ' ok' + (fail ? ', ' + fail + ' failed' : ''), fail && !ok ? {error: true} : {});
-    await refreshData();
-    if (files[0] && shotByKey(files[0])) selectShot(files[0]);
-  },
+  genAll: openGenerate,
+  toggleDataMenu: () => setDataMenu($('dataMenu').hidden),
+  exportData: el => runExport(el.getAttribute('data-export')),
+  openFill,
+  runFill,
+  addFill,
+  openLook,
+  saveLook,
+  runGenerate,
   descGenAll: async () => {
     const cat = S.descCat;
     const label = (DESC_CATS.find(c => c[0] === cat) || [cat, cat])[1];
@@ -5376,7 +5806,7 @@ $('viewToggle').addEventListener('click', e => {
 });
 $('refSearch').addEventListener('input', renderRefs);
 $('newScene').addEventListener('input', autoGenFilename);
-$('statusSelect').addEventListener('change', e => setStatus(e.target.value));
+
 $('projectSel').addEventListener('change', e => switchProject(e.target.value));
 $('qualitySel').addEventListener('change', e => saveSetting('quality', e.target.value));
 $('modelSel').addEventListener('change', e => saveSetting('model', e.target.value));
@@ -5391,11 +5821,14 @@ $('heroGenCount').addEventListener('input', updateHeroGenCost);
 $('refVarQuality').addEventListener('change', updateRefVarCost);
 $('refVarCount').addEventListener('input', updateRefVarCost);
 $('descGenAllQuality').addEventListener('change', updateDescGenAllCost);
-async function onExportChange(e){
+function onExportChange(e){   // Shotlist tab's Export select
   const v = e.target.value;
+  e.target.value = '';
+  runExport(v);
+}
+async function runExport(v){
   if (!v) return;
   const parts = v.split('|');
-  e.target.value = '';
   // fetch + blob download instead of navigating window.location — an error or a
   // non-attachment response there would replace the whole SPA.
   const building = toast('Export started — building download…', {timeout: 60000});
@@ -5418,7 +5851,26 @@ async function onExportChange(e){
     toast(err.message, {error: true});
   }
 }
-$('exportSel').addEventListener('change', onExportChange);
+/* Script & data menu */
+function setDataMenu(open){
+  $('dataMenu').hidden = !open;
+  $('dataMenuBtn').setAttribute('aria-expanded', String(open));
+  if (open){
+    // Open towards whichever side has room (the button wraps on narrow screens).
+    const m = $('dataMenu');
+    m.style.left = ''; m.style.right = '';
+    const r = m.getBoundingClientRect();
+    if (r.left < 8){ m.style.right = 'auto'; m.style.left = '0'; }
+    const first = m.querySelector('button'); if (first) first.focus();
+  }
+}
+document.addEventListener('click', e => {
+  if (!$('dataMenu').hidden && !e.target.closest('.menu-wrap')) setDataMenu(false);
+  else if (e.target.closest('#dataMenu [data-act]')) setDataMenu(false);
+}, true);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('dataMenu').hidden){ setDataMenu(false); $('dataMenuBtn').focus(); }
+});
 $('slExportSel').addEventListener('change', onExportChange);
 
 /* ============ Keyboard ============ */
@@ -5455,7 +5907,6 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (!S.selectedKey) return;
-  if (e.key === 'a') setStatus('approved');
   if (e.key === 'g') generateShot();
   if (e.key === 'd') duplicateShot();
   if (e.key === 'e'){
