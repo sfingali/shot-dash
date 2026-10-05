@@ -2924,27 +2924,29 @@ Jack!
 
 def test_parse_fdx_screenplay_numbers_text_and_characters():
     scenes = shot_dash.parse_screenplay_file("draft.fdx", SAMPLE_FDX)
-    assert [s["number"] for s in scenes] == ["11", "12A"]
-    first, second = scenes
+    assert [(s["number"], s["number_source"]) for s in scenes] == [
+        ("11", "script"), ("11A", "derived"), ("12A", "script")]
+    first, added, second = scenes
     assert first["slugline"] == "INT. MOTEL ROOM -- DAY"
     assert (first["ie"], first["location"], first["time"]) == ("INT", "MOTEL ROOM", "Day")
-    assert first["page_eighths"] == 3 + 1  # the folded-in heading's estimate adds on
+    assert first["page_eighths"] == 3
     assert first["synopsis"] == "Ben wakes."
-    assert first["characters"] == ["BEN", "MARIE"]
-    assert first["merged_headings"] == ["INT. BATHROOM"]
+    assert first["characters"] == ["BEN"]
     assert first["text"].startswith("BEN wakes. Hungover.\n\nBEN (V.O.)\n(quietly)\nWhere's Jack?")
-    assert "INT. BATHROOM\n\nEmpty." in first["text"]
+    # a heading with no stored number is numbered as Fade In prints it
+    assert added["slugline"] == "INT. BATHROOM" and added["characters"] == ["MARIE"]
+    assert added["text"] == "Empty.\n\nMARIE (CONT'D)\nGone."
     assert second["characters"] == ["BEN", "MARIE"]  # dual dialogue
     assert second["page_eighths"] == 1
 
 
 def test_parse_fountain_screenplay_matches_fdx():
     scenes = shot_dash.parse_screenplay_file("draft.fountain", SAMPLE_FOUNTAIN)
-    assert [s["number"] for s in scenes] == ["11", "12A"]
+    assert [s["number"] for s in scenes] == ["11", "11A", "12A"]
     assert scenes[0]["characters"] == ["BEN"]
-    assert scenes[0]["merged_headings"] == ["INT. BATHROOM"]
-    assert scenes[1]["characters"] == ["MARIE"]
-    assert scenes[1]["slugline"] == "EXT. MOTEL - NIGHT"
+    assert scenes[1]["slugline"] == "INT. BATHROOM"
+    assert scenes[2]["characters"] == ["MARIE"]
+    assert scenes[2]["slugline"] == "EXT. MOTEL - NIGHT"
 
 
 def test_unnumbered_script_is_numbered_in_order():
@@ -2992,10 +2994,11 @@ def test_screenplay_preview_reports_changes_without_writing(screenplay_project, 
     before = (project / "shots.csv").read_bytes()
     result = shot_dash.Handler.POST_ROUTES["/api/screenplay/preview"](
         handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
-    assert result["scene_count"] == 2
-    assert result["added"] == ["12A"] and result["removed"] == ["99"]
+    assert result["scene_count"] == 3
+    assert result["added"] == ["11A", "12A"] and result["removed"] == ["99"]
     assert result["changed"] == ["11"]
-    assert result["merged_headings"] == 1
+    assert result["derived_numbers"] == ["11A"]
+    assert result["cut_archive_allowed"] is True
     assert result["shots_refreshed"] == 2
     assert result["shots_in_removed_scenes"] == {"99": 1}
     assert result["shotlist_rows_refreshed"] == 1
@@ -3007,7 +3010,7 @@ def test_screenplay_import_refreshes_board_and_becomes_canon(screenplay_project)
     handler, project, _ = screenplay_project
     result = shot_dash.Handler.POST_ROUTES["/api/screenplay/import"](
         handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX})
-    assert result["scene_count"] == 2
+    assert result["scene_count"] == 3
     assert result["shots"] == {"text": 2, "location": 1, "location_kept": 1}
     assert result["shotlist_rows"] == 1
 
@@ -3025,18 +3028,18 @@ def test_screenplay_import_refreshes_board_and_becomes_canon(screenplay_project)
     assert result["cut_archived"] == 1 and result["cut_restored"] == 0
     excerpt = shot_dash.read_shotlist()[0]
     assert excerpt["Fountain Excerpt"].startswith("BEN wakes.")
-    assert excerpt["Length(8ths)"] == "4"
+    assert excerpt["Length(8ths)"] == "3"
 
     # the draft is stored byte-for-byte and is now the canon
     drafts = list((project / "screenplay" / "drafts").iterdir())
     assert len(drafts) == 1 and drafts[0].read_text() == SAMPLE_FDX
-    assert [s["id"] for s in shot_dash.canon_scenes()] == ["11", "12A"]
+    assert [s["id"] for s in shot_dash.canon_scenes()] == ["11", "11A", "12A"]
     assert shot_dash.canon_scene_text("12a").startswith("BEN\nJack!")
     assert "EXT. MOTEL - NIGHT" in shot_dash.canon_sluglines()
 
     handler.path = "/api/screenplay"
     handler.do_GET()
-    assert handler.payload["current"]["scene_count"] == 2
+    assert handler.payload["current"]["scene_count"] == 3
     assert handler.payload["current"]["source"] == "Waif.fdx"
 
 
@@ -3112,7 +3115,7 @@ def test_suggest_setups_sends_scene_and_existing_and_parses(screenplay_project, 
     monkeypatch.setattr(shot_dash, "_generic_http_json", fake_http)
     result = shot_dash.Handler.POST_ROUTES["/api/screenplay/setups"](handler, {"scene": "11"})
     brief = json.loads(sent["body"]["messages"][1]["content"])
-    assert brief["scene"] == "11" and brief["characters"] == ["BEN", "MARIE"]
+    assert brief["scene"] == "11" and brief["characters"] == ["BEN"]
     assert brief["text"].startswith("BEN wakes.")
     assert brief["existing_storyboards"] == []  # the fixture's rows have no instructions
     assert sent["body"]["response_format"] == {"type": "json_object"}
@@ -3568,8 +3571,8 @@ def test_toolkit_formats_keep_unnumbered_scenes_unnumbered(monkeypatch):
                                    Parsed("2", "auto", "ext. b - night")]
     monkeypatch.setitem(sys.modules, "script_cli", fake)
     scenes = shot_dash.parse_screenplay_file("draft.fadein", b"ignored")
-    assert [(s["number"], s["number_source"]) for s in scenes] == [("12A", "script")]
-    assert scenes[0]["merged_headings"] == ["EXT. B - NIGHT"]   # unnumbered: kept inside 12A
+    assert [(s["number"], s["number_source"]) for s in scenes] == [
+        ("12A", "script"), ("12B", "derived")]                     # printed as Fade In does
     fake.parse_any = lambda path: [Parsed("1", "auto", "int. a - day"),
                                    Parsed("2", "auto", "ext. b - night")]
     scenes = shot_dash.parse_screenplay_file("draft.fadein", b"ignored")
@@ -3629,3 +3632,17 @@ def test_archive_cut_can_be_turned_off(screenplay_project, monkeypatch):
         handler, {"filename": "Waif.fdx", "content": SAMPLE_FDX, "archive_cut": False})
     assert r["cut_archived"] == 0
     assert "archived" not in {x["status"] for x in shot_dash.read_csv()[0]}
+
+
+@pytest.mark.parametrize("numbers,expected", [
+    (["12", "", "", "13"], ["12", "12A", "12B", "13"]),
+    (["12", "12A", "", "13"], ["12", "12A", "12B", "13"]),
+    (["12", "", "12A", "13"], ["12", "12B", "12A", "13"]),   # never reuse a locked number
+    (["", "", "1", "2"], ["A1", "B1", "1", "2"]),
+    (["12Z", "", "13"], ["12Z", "12AA", "13"]),
+    (["", ""], ["1", "2"]),                                   # unnumbered script: 1..N
+])
+def test_added_headings_are_numbered_as_printed(numbers, expected):
+    scenes = [{"number": n or str(i + 1), "number_source": "script" if n else "auto"}
+              for i, n in enumerate(numbers)]
+    assert [s["number"] for s in shot_dash.number_added_headings(scenes)] == expected
