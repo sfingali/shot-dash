@@ -3543,3 +3543,29 @@ def test_loading_a_project_never_rewrites_its_board(screenplay_project):
     names = [r["output_file"] for r in shot_dash.read_csv()[0]]
     assert len(names) == len(set(names))
     assert len(list(project.glob("shots.before-board-fix-*.csv"))) == 1
+
+
+def test_toolkit_formats_keep_unnumbered_scenes_unnumbered(monkeypatch):
+    """A .fadein/.pdf goes through the toolkit, which numbers unnumbered
+    scenes itself; those must not come back as script numbers."""
+    import sys
+    import types
+    shot_dash.ensure_toolkit_path()
+    pytest.importorskip("fdx_builder")
+
+    class Parsed:
+        def __init__(self, number, source, slug):
+            self.scene_number, self.scene_number_source, self.slugline = number, source, slug
+            self.page_eighths, self.paragraphs, self.body_lines = 1, [], ["Action."]
+
+    fake = types.ModuleType("script_cli")
+    fake.parse_any = lambda path: [Parsed("12A", "script", "int. a - day"),
+                                   Parsed("2", "auto", "ext. b - night")]
+    monkeypatch.setitem(sys.modules, "script_cli", fake)
+    scenes = shot_dash.parse_screenplay_file("draft.fadein", b"ignored")
+    assert [(s["number"], s["number_source"]) for s in scenes] == [("12A", "script")]
+    assert scenes[0]["merged_headings"] == ["EXT. B - NIGHT"]   # unnumbered: kept inside 12A
+    fake.parse_any = lambda path: [Parsed("1", "auto", "int. a - day"),
+                                   Parsed("2", "auto", "ext. b - night")]
+    scenes = shot_dash.parse_screenplay_file("draft.fadein", b"ignored")
+    assert [(s["number"], s["number_source"]) for s in scenes] == [("1", "auto"), ("2", "auto")]
