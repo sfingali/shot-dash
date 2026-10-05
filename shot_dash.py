@@ -3495,7 +3495,9 @@ def _next_scene_letter(letters):
 
 def number_added_headings(scenes):
     """A heading added after a script's numbers were locked has no stored
-    number; Fade In prints it with a letter after the scene before (12, then
+    number. Fade In prints it with the next whole number when that number is
+    free (74, then 75 when no scene is 75 or 75A and the next locked scene
+    comes later), otherwise with a letter after the scene before (12, then
     12A, 12B). Give it that same number so the board matches the printed
     script. Headings before the first numbered scene take a letter in front
     (A1, B1). A script with no numbers keeps 1..N."""
@@ -3503,12 +3505,20 @@ def number_added_headings(scenes):
         return scenes
     used = {s["number"] for s in scenes if s["number_source"] == "script"}
     first = next(s["number"] for s in scenes if s["number_source"] == "script")
+    lead = lambda n: int(re.match(r"^\D*(\d+)", n).group(1)) if re.match(r"^\D*\d", n) else None
+    taken = {lead(n) for n in used}
+    locked = [s["number"] if s["number_source"] == "script" else None for s in scenes]
     prev, front = None, ""
-    for s in scenes:
+    for i, s in enumerate(scenes):
         if s["number_source"] == "script":
             prev = s["number"]
             continue
-        if prev is None:
+        after = next((lead(n) for n in locked[i + 1:] if n and lead(n) is not None), None)
+        if prev is not None and prev.isdigit() and int(prev) + 1 not in taken \
+                and (after is None or int(prev) + 1 < after):
+            number = prev = str(int(prev) + 1)
+            taken.add(int(number))
+        elif prev is None:
             front = _next_scene_letter(front)
             while front + first in used:
                 front = _next_scene_letter(front)
