@@ -5171,7 +5171,8 @@ function renderScreenplayPreview(p){
       ' in order and won\'t line up with your board. In Fade In turn on scene numbering, export again, and re-select the file.</div>');
   if (p.duplicate_numbers.length)
     rows.push('<div class="sp-warn">Scene numbers used twice: ' + esc(idList(p.duplicate_numbers)) + '. Only the first of each is kept.</div>');
-  row('Scenes', p.scene_count + (p.merged_headings ? ' <span class="sp-note">(' + plural(p.merged_headings, 'unnumbered heading') + ' kept inside the scene before)</span>' : ''));
+  const derived = p.derived_numbers || [];
+  row('Scenes', p.scene_count + (derived.length ? ' <span class="sp-note">(' + plural(derived.length, 'added heading') + ' numbered as Fade In prints them: ' + esc(derived.slice(0, 6).join(', ')) + (derived.length > 6 ? '…' : '') + ')</span>' : ''));
   row('Changed', p.changed.length ? p.changed.length + ' <span class="sp-ids">' + esc(idList(p.changed)) + '</span>' : 'none');
   row('New', p.added.length ? p.added.length + ' <span class="sp-ids">' + esc(idList(p.added)) + '</span>' : 'none');
   row('Not in this draft', p.removed.length ? p.removed.length + ' <span class="sp-ids">' + esc(idList(p.removed)) + '</span>' : 'none');

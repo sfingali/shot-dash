@@ -3483,30 +3483,47 @@ def parse_fountain_screenplay(text):
     return scenes
 
 
-def merge_unnumbered_headings(scenes):
-    """In a numbered script, an unnumbered heading is a secondary slugline
-    (an intercut, 'INT. DODGE', 'ON RAY') inside the numbered scene before
-    it — fold it into that scene instead of inventing a number that would
-    collide with a real one. Headings before the first numbered scene keep
-    their own ids ('P1', 'P2'). A script with no numbers keeps 1..N."""
+def _next_scene_letter(letters):
+    """'' -> 'A', 'A' -> 'B', 'Z' -> 'AA', 'AZ' -> 'BA'."""
+    if not letters:
+        return "A"
+    head, last = letters[:-1], letters[-1]
+    if last < "Z":
+        return head + chr(ord(last) + 1)
+    return _next_scene_letter(head) + "A" if head else "AA"
+
+
+def number_added_headings(scenes):
+    """A heading added after a script's numbers were locked has no stored
+    number; Fade In prints it with a letter after the scene before (12, then
+    12A, 12B). Give it that same number so the board matches the printed
+    script. Headings before the first numbered scene take a letter in front
+    (A1, B1). A script with no numbers keeps 1..N."""
     if not any(s["number_source"] == "script" for s in scenes):
         return scenes
-    out, pre = [], 0
+    used = {s["number"] for s in scenes if s["number_source"] == "script"}
+    first = next(s["number"] for s in scenes if s["number_source"] == "script")
+    prev, front = None, ""
     for s in scenes:
         if s["number_source"] == "script":
-            s["merged_headings"] = []
-            out.append(s)
-        elif out:
-            prev = out[-1]
-            prev["text"] = (prev["text"] + "\n\n" + s["slugline"] + "\n\n" + s["text"]).strip()
-            prev["characters"] += [c for c in s["characters"] if c not in prev["characters"]]
-            prev["page_eighths"] += s["page_eighths"]
-            prev["merged_headings"].append(s["slugline"])
+            prev = s["number"]
+            continue
+        if prev is None:
+            front = _next_scene_letter(front)
+            while front + first in used:
+                front = _next_scene_letter(front)
+            number = front + first
         else:
-            pre += 1
-            s["number"], s["merged_headings"] = "P%d" % pre, []
-            out.append(s)
-    return out
+            m = re.match(r"^(.*?\d+)([A-Z]*)$", prev)
+            base, letters = (m.group(1), m.group(2)) if m else (prev, "")
+            number = base + _next_scene_letter(letters)
+            while number in used:
+                m = re.match(r"^(.*?\d+)([A-Z]*)$", number)
+                number = m.group(1) + _next_scene_letter(m.group(2))
+            prev = number
+        s["number"], s["number_source"] = number, "derived"
+        used.add(number)
+    return scenes
 
 
 TOOLKIT_FORMATS = (".fadein", ".pdf")
@@ -3610,7 +3627,7 @@ def parse_screenplay_file(filename, content):
                        "a PDF export, or Fountain (.fountain) file", 400)
     if not scenes:
         raise ApiError("No scenes found in %s" % filename, 400)
-    return add_action_characters(merge_unnumbered_headings(scenes))
+    return add_action_characters(number_added_headings(scenes))
 
 
 def _norm_text(s):
@@ -3666,7 +3683,8 @@ def screenplay_preview(filename, content, shots, shotlist):
         "file": filename,
         "scene_count": len(scenes),
         "auto_numbered": sum(1 for s in scenes if s["number_source"] == "auto"),
-        "merged_headings": sum(len(s.get("merged_headings") or []) for s in scenes),
+        # Headings with no stored number, numbered as Fade In prints them.
+        "derived_numbers": [s["number"] for s in scenes if s["number_source"] == "derived"],
         "duplicate_numbers": dupes,
         "added": added, "removed": removed, "changed": changed,
         "unchanged": len(new) - len(added) - len(changed),
@@ -3675,7 +3693,8 @@ def screenplay_preview(filename, content, shots, shotlist):
                                     if sc not in new},
         "shotlist_rows_refreshed": sum(
             1 for r in shotlist if (r.get("Scene") or "").strip().upper() in new),
-        "scenes": [{"number": s["number"], "slugline": s["slugline"],
+        "scenes": [{"number": s["number"], "number_source": s["number_source"],
+                    "slugline": s["slugline"],
                     "characters": s["characters"], "page_eighths": s["page_eighths"]}
                    for s in scenes],
     }
@@ -7275,7 +7294,7 @@ class Handler(BaseHTTPRequestHandler):
         counts = {"text": 0, "location": 0, "location_kept": 0}
         shotlist_rows = 0
         refresh = data.get("refresh", True) is not False
-        numbered = (all(s["number_source"] == "script" for s in scenes)
+        numbered = (all(s["number_source"] in ("script", "derived") for s in scenes)
                     and len({s["number"] for s in scenes}) == len(scenes))
         # Refresh off means "leave the board alone": no archiving unless asked.
         archive_cut = numbered and data.get("archive_cut", refresh) is not False
