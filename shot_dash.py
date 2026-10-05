@@ -3561,6 +3561,12 @@ def toolkit_to_fdx_text(filename, content):
             # Fade In keeps scene headings in its own casing; sluglines read
             # as uppercase everywhere else in the app.
             scene.slugline = (scene.slugline or "").strip().upper()
+            # The toolkit numbers unnumbered scenes 1..N itself. Don't let
+            # those invented numbers reach the FDX as if they were the
+            # script's: an empty Number makes the importer see them as
+            # unnumbered, so the preview warns instead of reporting 0.
+            if getattr(scene, "scene_number_source", "script") != "script":
+                scene.scene_number = ""
             doc.add_scene(scene_from_parsed(scene))
         return doc.to_xml()
     finally:
