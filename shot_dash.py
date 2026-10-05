@@ -1031,12 +1031,20 @@ def load_project(name):
         ensure_ref_categories()
     except Exception as e:
         print("Warning: category pre-population failed: %s" % e)
-    try:
-        ensure_board_invariants()
-    except Exception as e:
-        print("Warning: could not check the board: %s" % e)
     save_active_name(name)
     return settings
+
+
+def check_board():
+    """Run the board migration for the active project. Called only by the
+    running server — at startup and when the user switches or creates a
+    project — never from load_project(), so a script that loads a project
+    to inspect it can't rewrite that project's board by accident."""
+    try:
+        return ensure_board_invariants()
+    except Exception as e:
+        print("Warning: could not check the board: %s" % e)
+        return None
 
 
 # -- Per-request context -----------------------------------------------------
@@ -7424,6 +7432,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("Project already exists: " + name, 409)
         save_settings(default_settings(name))
         load_project(name)
+        check_board()
         self._json({"ok": True, "name": name, "projects": list_projects()})
 
     def api_project_switch(self, data):
@@ -7431,6 +7440,7 @@ class Handler(BaseHTTPRequestHandler):
         if not name:
             raise ApiError("Missing name")
         settings = load_project(name)
+        check_board()
         self._json({"ok": True, "name": name,
                     "settings": {k: settings.get(k, "") for k in
                                  PROJECT_SETTING_KEYS}})
@@ -7547,6 +7557,7 @@ def main():
     CLI_BOUND_PROJECT = CLI_PROJECT or load_active_name()
     try:
         load_project(CLI_BOUND_PROJECT)
+        check_board()
     except ApiError as e:
         print("Warning: %s — using legacy default paths" % e)
     start_backup_thread()

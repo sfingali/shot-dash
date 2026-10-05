@@ -3526,3 +3526,20 @@ def test_hero_options_include_characters_named_in_action():
     opts = {o["id"]: o for o in shot_dash.scene_hero_options(scene, HEROES)}
     assert {"hero_1", "hero_2", "hero_4"} <= set(opts)
     assert opts["hero_1"]["default"] and opts["hero_4"]["default"]
+
+
+def test_loading_a_project_never_rewrites_its_board(screenplay_project):
+    """Scripts call load_project() to inspect a project; only the server's
+    startup and project switch may migrate the board."""
+    handler, project, _ = screenplay_project
+    rows, fieldnames = shot_dash.read_csv()
+    rows[1]["output_file"] = rows[0]["output_file"]      # a duplicate, unsaved by write_csv
+    shot_dash._write_csv_file(shot_dash.csv_path(), rows, fieldnames)
+    before = (project / "shots.csv").read_bytes()
+    shot_dash.load_project("first")
+    assert (project / "shots.csv").read_bytes() == before
+    assert not list(project.glob("shots.before-board-fix-*.csv"))
+    shot_dash.Handler.api_project_switch(handler, {"name": "first"})
+    names = [r["output_file"] for r in shot_dash.read_csv()[0]]
+    assert len(names) == len(set(names))
+    assert len(list(project.glob("shots.before-board-fix-*.csv"))) == 1
