@@ -89,7 +89,7 @@ button{font:inherit;color:inherit}
 .toolbar .spacer{flex:1;min-width:0}
 .sel-label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--text-faint);font-weight:600;white-space:nowrap}
 .menu-wrap{position:relative}
-.menu{position:absolute;top:calc(100% + 4px);right:0;z-index:50;min-width:250px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--r2);box-shadow:0 12px 32px rgba(0,0,0,.45);padding:var(--s1);display:flex;flex-direction:column}
+.menu{position:absolute;top:calc(100% + 4px);right:0;z-index:50;min-width:250px;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--r2);box-shadow:0 12px 32px rgba(0,0,0,.45);padding:var(--s1);display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain}
 .menu[hidden]{display:none}
 .menu button{all:unset;box-sizing:border-box;padding:7px 10px;border-radius:var(--r1);font-size:13px;color:var(--text);cursor:pointer;white-space:nowrap}
 .menu button:hover,.menu button:focus-visible{background:var(--surface-2)}
@@ -5858,9 +5858,12 @@ function setDataMenu(open){
   if (open){
     // Open towards whichever side has room (the button wraps on narrow screens).
     const m = $('dataMenu');
-    m.style.left = ''; m.style.right = '';
+    m.style.left = ''; m.style.right = ''; m.style.maxHeight = '';
     const r = m.getBoundingClientRect();
     if (r.left < 8){ m.style.right = 'auto'; m.style.left = '0'; }
+    // Never run past the bottom of the screen: scroll inside the menu instead.
+    const room = window.innerHeight - r.top - 8;
+    if (r.height > room) m.style.maxHeight = Math.max(160, room) + 'px';
     const first = m.querySelector('button'); if (first) first.focus();
   }
 }
