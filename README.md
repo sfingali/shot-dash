@@ -27,9 +27,16 @@ Suggested badges (add once hosted / published):
 - **Image generation** — create storyboard frames with OpenAI GPT Image 2, with low / medium / high quality tiers and a per-shot cost estimate before you commit.
 - **Image-to-image editing** — refine any frame with a natural-language prompt, iterating as many times as you need.
 - **Non-destructive versioning** — every render is saved as `_v1`, `_v2`, … and surfaced in a clickable version strip. Nothing is ever overwritten.
-- **Batch operations** — multi-select in either view to approve, archive, or set status in bulk, plus **Generate All** for every pending shot.
+- **Batch operations** — multi-select in either view to archive or duplicate in bulk; **Generate** renders the scenes you choose, with the total cost shown first.
 - **Consistent characters and locations** — canonical "hero" descriptions are injected into generation prompts so recurring subjects stay visually coherent.
-- **Keyboard-first workflow** — `a` approve, `g` generate, `e` edit, `d` duplicate, `/` search, `↑`/`↓` navigate, `?` help.
+- **Keyboard-first workflow** — `g` generate, `e` edit, `d` duplicate, `/` search, `↑`/`↓` navigate, `?` help.
+
+### 📜 Screenplay drafts and setups
+
+- **Import a draft** — Storyboards › 📜 Screenplay takes a Final Draft `.fdx` (in Fade In: File › Export › Final Draft, with scene numbers on) or a `.fountain` file. A preview shows which scenes changed, were added or were cut, and which storyboards will be refreshed, before anything is written.
+- **Update the draft any time** — each import is kept byte-for-byte under `projects/<name>/screenplay/drafts/`. Existing storyboards keep their images, prompts and versions; their scene text follows the new draft, and so does their location unless you edited it.
+- **The draft is the canon** — scene lists, scene text, sluglines, character names and New-storyboard auto-fill all read the imported draft.
+- **Suggest setups** — ✦ Setups (in the viewer, or from New storyboard) asks a text model to break a scene into only the camera setups it needs, taking existing storyboards into account. Pick, edit and add them as pending storyboards; nothing is rendered until you generate. Model: `gpt-4o`, override with `SHOTDASH_SETUP_MODEL`.
 
 ### 🖼️ Reference image library
 
@@ -59,7 +66,7 @@ Suggested badges (add once hosted / published):
 | Grid View | Board View |
 |-----------|------------|
 | ![Grid](docs/screenshots/01-grid-view.png) | ![Board](docs/screenshots/02-board-view.png) |
-| Sortable data table with multi-select, viewer panel, and version-history strip | Visual contact sheet with previews, hero badges, and inline approve / edit actions |
+| Sortable data table with multi-select, viewer panel, and version-history strip | Visual contact sheet with previews, hero badges, and inline edit actions |
 
 | References | Light Theme |
 |-----------|------------|
@@ -108,12 +115,16 @@ shot-dash/
 ├── index.html            # ~3,824 lines — single-page app (6 script blocks, shared scope)
 ├── docs/
 │   └── screenshots/      # Documentation screenshots
+├── storyboard_shots.csv  # Example storyboard CSV (default for a fresh clone)
 ├── projects/             # Per-project data
 │   └── the-waif/         # Example project
 │       ├── project.json
 │       ├── hero_assets.json    # 131 hero entries with descriptions
-│       ├── storyboard_shots.csv
-│       └── shotlist.csv
+│       ├── shotlist.csv
+│       ├── frames/             # Generated storyboard frames (created on first run)
+│       ├── refs/               # Reference images (created on first run)
+│       ├── presentations.json  # Presentation decks
+│       └── exports/            # Exported presentation PDFs
 ├── backups/              # Auto-backups (shotlist every 10 min; CSV before each write)
 └── .env                  # OpenAI API key (optional)
 ```
