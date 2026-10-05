@@ -2302,7 +2302,7 @@ CSV_COLUMNS = [
     "characters", "location", "generation_method", "iteration_count",
     "source_frame", "estimated_cost", "prompt", "output_file", "status",
     "created_at", "endpoint", "version_history", "hero_tags", "shotlist_ref",
-    "carry_over", "scene_order",
+    "carry_over", "scene_order", "archived_by",
 ]
 
 
@@ -3648,7 +3648,21 @@ def screenplay_preview(filename, content, shots, shotlist):
         sc = (r.get("scene_number") or "").strip().upper()
         if sc:
             shot_scenes[sc] = shot_scenes.get(sc, 0) + 1
+    to_archive, to_restore = cut_scene_changes(shots, old, new)
+
+    def by_scene(rows):
+        out = {}
+        for r in rows:
+            sc = (r.get("scene_number") or "").strip().upper()
+            out[sc] = out.get(sc, 0) + 1
+        return out
+    auto = sum(1 for s in scenes if s["number_source"] == "auto")
     return {
+        # Only a draft whose every scene carries the script's own number can
+        # say which scenes were cut; otherwise nothing is archived.
+        "cut_archive_allowed": auto == 0 and not dupes,
+        "cut_storyboards": by_scene(to_archive),
+        "restored_storyboards": by_scene(to_restore),
         "file": filename,
         "scene_count": len(scenes),
         "auto_numbered": sum(1 for s in scenes if s["number_source"] == "auto"),
@@ -3665,6 +3679,24 @@ def screenplay_preview(filename, content, shots, shotlist):
                     "characters": s["characters"], "page_eighths": s["page_eighths"]}
                    for s in scenes],
     }
+
+
+def cut_scene_changes(rows, old, new):
+    """Storyboards a new draft archives or restores. A storyboard is "cut"
+    when its scene was in the board's previous draft and isn't in the new
+    one; one that an earlier draft archived as cut comes back when its
+    scene returns. Returns (to_archive, to_restore) lists of rows."""
+    archive, restore = [], []
+    for r in rows:
+        sc = (r.get("scene_number") or "").strip().upper()
+        if not sc:
+            continue
+        if r.get("status") != "archived":
+            if sc in old and sc not in new:
+                archive.append(r)
+        elif (r.get("archived_by") or "").startswith("draft:") and sc in new:
+            restore.append(r)
+    return archive, restore
 
 
 def save_screenplay_draft(filename, content, scenes):
@@ -6071,6 +6103,7 @@ class Handler(BaseHTTPRequestHandler):
             idx, row = resolve_row(rows, data)
             prev = row.get("status") or "pending"
             row["status"] = "archived"
+            row["archived_by"] = ""      # archived by hand: a draft won't restore it
             write_csv(rows, fieldnames)
         self._json({"ok": True, "previous_status": prev})
 
@@ -6082,6 +6115,7 @@ class Handler(BaseHTTPRequestHandler):
         with CSV_LOCK:
             rows, fieldnames = read_csv()
             idx, row = resolve_row(rows, data)
+            row["archived_by"] = ""
             if restore and restore != "archived":
                 row["status"] = restore
             elif frame_exists(row.get("output_file")):
@@ -7240,12 +7274,29 @@ class Handler(BaseHTTPRequestHandler):
             new = screenplay_scene_map()
         counts = {"text": 0, "location": 0, "location_kept": 0}
         shotlist_rows = 0
-        if data.get("refresh", True) is not False:
-            with CSV_LOCK:
-                rows, fieldnames = read_csv()
+        refresh = data.get("refresh", True) is not False
+        numbered = (all(s["number_source"] == "script" for s in scenes)
+                    and len({s["number"] for s in scenes}) == len(scenes))
+        # Refresh off means "leave the board alone": no archiving unless asked.
+        archive_cut = numbered and data.get("archive_cut", refresh) is not False
+        archived = restored = 0
+        draft_name = (load_screenplay() or {}).get("draft") or filename
+        with CSV_LOCK:
+            rows, fieldnames = read_csv()
+            if refresh:
                 counts = refresh_shots_from_screenplay(rows, new, previous)
-                if counts["text"] or counts["location"]:
-                    write_csv(rows, fieldnames)
+            if archive_cut:
+                to_archive, to_restore = cut_scene_changes(rows, previous, new)
+                for r in to_archive:
+                    r["status"] = "archived"
+                    r["archived_by"] = "draft:" + draft_name
+                for r in to_restore:
+                    r["status"] = "generated" if frame_exists(r.get("output_file")) else "pending"
+                    r["archived_by"] = ""
+                archived, restored = len(to_archive), len(to_restore)
+            if counts["text"] or counts["location"] or archived or restored:
+                write_csv(rows, fieldnames)
+        if refresh:
             with SHOTLIST_LOCK:
                 sl_rows = read_shotlist()
                 shotlist_rows = refresh_shotlist_from_screenplay(sl_rows, new)
@@ -7265,7 +7316,10 @@ class Handler(BaseHTTPRequestHandler):
             print("Warning: could not update reference categories: %s" % e)
         sp = load_screenplay()
         result = {"ok": True, "draft": sp.get("draft"), "scene_count": len(sp["scenes"]),
-                  "shots": counts, "shotlist_rows": shotlist_rows}
+                  "shots": counts, "shotlist_rows": shotlist_rows,
+                  "cut_archived": archived, "cut_restored": restored,
+                  "cut_archive_skipped": None if numbered else
+                  "draft has scenes without script numbers — nothing archived"}
         self._json(result)
         return result
 
