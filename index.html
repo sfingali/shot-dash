@@ -1180,6 +1180,9 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 <div class="sp-preview" id="spPreview"></div>
 <div class="field" id="spRefreshField" style="display:none;margin-top:var(--s3)"><label style="display:flex;align-items:center;gap:var(--s2);cursor:pointer;text-transform:none;letter-spacing:0;font-size:12px;color:var(--text)">
   <input type="checkbox" id="spRefresh" style="width:auto" checked> Refresh scene text on existing storyboards and shotlist rows
+</label>
+<label id="spCutWrap" style="display:none;align-items:center;gap:var(--s2);cursor:pointer;text-transform:none;letter-spacing:0;font-size:12px;color:var(--text);margin-top:var(--s2)">
+  <input type="checkbox" id="spCut" style="width:auto" checked> <span id="spCutLabel">Archive storyboards on cut scenes</span>
 </label></div>
 <div class="modal-foot">
   <button class="btn" data-act="close" data-modal="screenplayModal">Cancel</button>
@@ -5173,7 +5176,20 @@ function renderScreenplayPreview(p){
   row('New', p.added.length ? p.added.length + ' <span class="sp-ids">' + esc(idList(p.added)) + '</span>' : 'none');
   row('Not in this draft', p.removed.length ? p.removed.length + ' <span class="sp-ids">' + esc(idList(p.removed)) + '</span>' : 'none');
   row('Unchanged', String(p.unchanged));
-  const orphan = Object.entries(p.shots_in_removed_scenes || {});
+  const cut = Object.entries(p.cut_storyboards || {}), back = Object.entries(p.restored_storyboards || {});
+  const nCut = cut.reduce((n, [, c]) => n + c, 0), nBack = back.reduce((n, [, c]) => n + c, 0);
+  if (nCut || nBack){
+    row('Cut scenes', p.cut_archive_allowed
+      ? (nCut ? plural(nCut, 'storyboard') + ' will be archived <span class="sp-ids">' + esc(idList(cut.map(([sc]) => sc), 20)) + '</span>' : '') +
+        (nBack ? (nCut ? '; ' : '') + plural(nBack, 'storyboard') + ' restored (scene back in the draft) <span class="sp-ids">' + esc(idList(back.map(([sc]) => sc), 20)) + '</span>' : '')
+      : 'not archived — this draft has scenes without script numbers');
+  }
+  $('spCutWrap').style.display = p.cut_archive_allowed && (nCut || nBack) ? 'flex' : 'none';
+  $('spCut').checked = true;
+  $('spCutLabel').textContent = 'Archive storyboards on cut scenes' + (nCut ? ' (' + nCut + ')' : '') +
+    (nBack ? ' and restore ' + nBack + ' whose scene is back' : '') + ' — undoable';
+  const cutScenes = new Set(cut.map(([sc]) => sc));
+  const orphan = Object.entries(p.shots_in_removed_scenes || {}).filter(([sc]) => !cutScenes.has(sc));
   rows.push('<div class="sp-note">Refreshing updates scene text on ' + plural(p.shots_refreshed, 'storyboard') +
     ' and ' + plural(p.shotlist_rows_refreshed, 'shotlist row') +
     '. Locations follow the draft unless you edited them. Images, prompts and versions are not touched.' +
@@ -5232,14 +5248,16 @@ async function importScreenplay(){
   $('spImportBtn').disabled = true;
   const endJob = startJob('Importing screenplay');
   try {
-    const d = await api('api/screenplay/import', Object.assign({refresh: $('spRefresh').checked}, upload));
+    const d = await api('api/screenplay/import', Object.assign({refresh: $('spRefresh').checked, archive_cut: $('spCut').checked}, upload));
     endJob();
     closeModal('screenplayModal');
     const sh = d.shots || {};
     toast('Imported ' + plural(d.scene_count, 'scene') +
       (sh.text || sh.location || d.shotlist_rows
         ? ' · refreshed ' + plural(sh.text || 0, 'storyboard') + ', ' + plural(d.shotlist_rows || 0, 'shotlist row') : '') +
-      (sh.location_kept ? ' · kept ' + plural(sh.location_kept, 'edited location') : ''));
+      (sh.location_kept ? ' · kept ' + plural(sh.location_kept, 'edited location') : '') +
+      (d.cut_archived ? ' · archived ' + plural(d.cut_archived, 'storyboard') + ' on cut scenes' : '') +
+      (d.cut_restored ? ' · restored ' + plural(d.cut_restored, 'storyboard') : ''));
     await Promise.all([refreshData(), fetchCanon()]);
   } catch (e){
     endJob();
