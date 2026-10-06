@@ -3640,6 +3640,11 @@ def test_archive_cut_can_be_turned_off(screenplay_project, monkeypatch):
     (["12", "", "12A", "13"], ["12", "12B", "12A", "13"]),   # never reuse a locked number
     (["", "", "1", "2"], ["A1", "B1", "1", "2"]),
     (["12Z", "", "13"], ["12Z", "12AA", "13"]),
+    # a free whole number comes first, as Fade In prints it (The Waif 74 -> 75)
+    (["74", "", "76"], ["74", "75", "76"]),
+    (["210", "", "", "", "213"], ["210", "211", "212", "212A", "213"]),
+    (["272", "", "275", "", ""], ["272", "273", "275", "276", "277"]),
+    (["74", "", "76", "75A"], ["74", "74A", "76", "75A"]),  # 75 taken by 75A
     (["", ""], ["1", "2"]),                                   # unnumbered script: 1..N
 ])
 def test_added_headings_are_numbered_as_printed(numbers, expected):
