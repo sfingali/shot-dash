@@ -4469,21 +4469,31 @@ def _env_file_values():
 
 
 def get_env_key(*names):
-    """First non-empty value for ``names``: real env vars win, then .env."""
-    for n in names:
-        v = os.environ.get(n, "").strip()
-        if v:
-            return v
+    """First non-empty value for ``names``: the app's own .env wins, then the
+    process environment.
+
+    The .env (ENV_PATH) is authoritative because it is THIS app's operator
+    config, while the environment is a boot-time snapshot taken from somewhere
+    else - in this deployment the container env is built from another profile's
+    /opt/data/.env, which silently pinned Shot Dash to a stale OPENAI_API_KEY:
+    rotating the key in ENV_PATH did nothing while that var was inherited. The
+    environment is still consulted, so keys the file leaves empty (FAL_KEY,
+    BFL_API_KEY) keep working.
+    """
     values = _env_file_values()
     for n in names:
         v = (values.get(n) or "").strip()
+        if v:
+            return v
+    for n in names:
+        v = os.environ.get(n, "").strip()
         if v:
             return v
     return None
 
 
 def get_openai_key():
-    """OPENAI_API_KEY env var wins; otherwise read the configured .env.
+    """The configured .env wins; the OPENAI_API_KEY env var is the fallback.
     The resolved key is cached in _OPENAI_KEY_CACHE so we don't re-read
     .env on every request; call _invalidate_key_cache() to force a reload."""
     global _OPENAI_KEY_CACHE

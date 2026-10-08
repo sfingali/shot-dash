@@ -1874,10 +1874,27 @@ def test_env_file_parsing_is_shared_by_openai_and_generic_keys(tmp_path,
     assert shot_dash.get_openai_key() == "sk-quoted-single"
     assert shot_dash.get_env_key("NOT_PRESENT") is None
 
-    # A real environment variable wins over the .env file.
+    # The app's own .env WINS when it sets a key: it is this app's operator
+    # config, whereas the process environment is a boot-time snapshot (in the
+    # live deployment the container env comes from another profile's .env and
+    # pinned a stale OPENAI_API_KEY, so rotating the key in ENV_PATH did
+    # nothing). Env stays a fallback, so keys the file leaves empty still work.
     shot_dash._invalidate_key_cache()
     monkeypatch.setenv("FAL_KEY", "fal-from-env")
-    assert shot_dash.get_env_key("FAL_KEY") == "fal-from-env"
+    assert shot_dash.get_env_key("FAL_KEY") == "fal-bare"
+
+    env.write_text("BFL_API_KEY=\n", encoding="utf-8")
+    monkeypatch.setenv("BFL_API_KEY", "bfl-from-env")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
+    shot_dash._invalidate_key_cache()
+    assert shot_dash.get_env_key("BFL_API_KEY") == "bfl-from-env"
+    # A rotated key in the file beats the inherited one.
+    assert shot_dash.get_env_key("OPENAI_API_KEY") == "sk-from-env"
+
+    env.write_text("OPENAI_API_KEY=sk-from-file\n", encoding="utf-8")
+    shot_dash._invalidate_key_cache()
+    assert shot_dash.get_openai_key() == "sk-from-file"
+    assert shot_dash.get_env_key("OPENAI_API_KEY") == "sk-from-file"
 
     shot_dash._invalidate_key_cache()
 
