@@ -759,6 +759,8 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
         <option value="">Export&hellip;</option>
         <option value="shotlist|csv">Shotlist &mdash; CSV</option>
         <option value="shotlist|json">Shotlist &mdash; JSON</option>
+        <option value="shotlist_sel|csv">Selected rows &mdash; CSV</option>
+        <option value="shotlist_sel|zip">Selected rows &mdash; ZIP (stills + CSV)</option>
       </select>
       <button class="btn btn-ghost" data-act="refresh">&#8635; Refresh</button>
     </div>
@@ -1442,6 +1444,7 @@ const S = {
   projects: [],
   settings: {},         // active project settings (quality, model, prefix)
   qualities: [],        // valid quality levels from the server
+  qualitiesByModel: {}, // model id -> its native quality enum (2.5 adds xhigh/max)
   costs: {},            // quality -> per-image cost string ('$0.07')
   models: [],           // image models from the server [{id, label}]
   costsData: null,      // /api/costs rollup (grand total + group tables)
@@ -2030,10 +2033,11 @@ async function fetchProjects(){
   $('filmName').textContent = (d.active || '').replace(/[-_]/g, ' ');
   document.title = 'Shot Dash — ' + (d.active || '');
   S.qualities = d.qualities || ['low','medium','high'];
+  S.qualitiesByModel = d.qualities_by_model || {};
   S.costs = d.costs || {};
   S.models = d.models || [];
   const qs = $('qualitySel'); qs.innerHTML = '';
-  S.qualities.forEach(q => {
+  qualitiesFor(S.settings.model).forEach(q => {
     const o = document.createElement('option'); o.value = q; o.textContent = q + (qualityCost(q) ? ' · ' + qualityCost(q) : ''); qs.appendChild(o);
   });
   qs.value = S.settings.quality || 'medium';
@@ -2042,8 +2046,8 @@ async function fetchProjects(){
     const o = document.createElement('option'); o.value = m.id; o.textContent = m.label; ms.appendChild(o);
   });
   if (S.settings.model) ms.value = S.settings.model;
-  fillQualitySelects();
   fillModelSelects();
+  fillQualitySelects();
 }
 async function fetchCanon(){
   try {
@@ -2060,18 +2064,33 @@ async function fetchCanon(){
 }
 /* Per-generation quality override selectors ('' = project default). */
 function qualityCost(q){ return S.costs[q] || ''; }
-function fillQualitySelects(){
-  const def = S.settings.quality || 'medium';
+/* A model's native quality enum, server-driven. GPT Image 2.5 accepts
+   xhigh/max; GPT Image 2/1 reject them, so offering them there would 400. */
+function qualitiesFor(model){
+  const m = (S.qualitiesByModel || {})[model];
+  return (m && m.length) ? m : S.qualities;
+}
+function qualityOptionsHtml(list, def){
   const defOpt = '<option value="">Default — ' + esc(def) +
     (qualityCost(def) ? ' ' + esc(qualityCost(def)) : '') + ')</option>';
-  const opts = defOpt + S.qualities.map(q =>
+  return defOpt + list.map(q =>
     '<option value="' + escA(q) + '">' + esc(q) +
     (qualityCost(q) ? ' — ' + esc(qualityCost(q)) : '') + '</option>').join('');
+}
+function fillQualitySelects(){
+  const def = S.settings.quality || 'medium';
+  // The Generate and Edit tabs follow the model selected beside them; every
+  // other panel generates with the project model.
+  const lists = {
+    genQualitySel: qualitiesFor($('genModelSel').value),
+    editQuality: qualitiesFor($('editModel').value)
+  };
   ['genQualitySel','refGenQuality','editQuality','refEditQuality','heroGenQuality','refVarQuality','descGenAllQuality'].forEach(id => {
     const sel = $(id);
+    const list = lists[id] || qualitiesFor(S.settings.model);
     const cur = sel.value;
-    sel.innerHTML = opts;
-    sel.value = S.qualities.includes(cur) ? cur : '';
+    sel.innerHTML = qualityOptionsHtml(list, def);
+    sel.value = list.includes(cur) ? cur : '';
   });
   updateGenCost();
   updateRefGenCost();
@@ -2296,9 +2315,19 @@ function refreshData(){
   // Presentations are an add-on: a bad presentations.json must not stop the
   // storyboard view from refreshing, so its error is reported on its own.
   fetchPresentations().catch(e => toast(e.message, {error: true}));
-  return Promise.all([fetchShots(), fetchRefs(), fetchShotlist()]).then(() => {
+  // The viewer depends only on shots: an unrelated read must not leave the
+  // pre-edit image visible after the new output_file has been committed.
+  const shots = fetchShots().then(() => {
     if (S.selectedKey && shotByKey(S.selectedKey)) selectShot(S.selectedKey, true);
     else clearViewer();
+  });
+  return Promise.allSettled([shots, fetchRefs(), fetchShotlist()]).then(results => {
+    // fetchShotlist may have rendered before fetchShots rebuilt sceneThumbs.
+    // Reconcile after both settle, including when an unrelated fetch fails.
+    renderShotlist();
+    results.forEach(r => {
+      if (r.status === 'rejected') toast(r.reason.message, {error: true});
+    });
   }).catch(e => toast(e.message, {error: true}));
 }
 function refreshAll(){
@@ -3240,6 +3269,7 @@ function selectShot(key, keepScroll){
   const meta = [esc(s.lens || '—'), esc(s.aspect_ratio || '—'), esc(s.generation_method || '—'),
                 'v' + esc(s.iteration_count || '1'), esc(s.estimated_cost || '—')].join(' · ');
   $('genModelSel').value = s.model || DEFAULT_IMAGE_MODEL;
+  fillQualitySelects();
   $('viewerInfo').innerHTML = [
     infoRow('Scene / Shot', esc(s.scene_number || '—') + ' / ' + esc(s.shot_number || '—') + ' &nbsp; ' + statusPill(s.status)),
     infoRow('Characters', esc(s.characters || '—')),
@@ -3363,6 +3393,7 @@ function showEditPrompt(){
   $('editSuffix').value = '';
   const shot = S.selectedKey && shotByKey(S.selectedKey);
   $('editModel').value = (shot && shot.shot.model) || DEFAULT_IMAGE_MODEL;
+  fillQualitySelects();
   setCarryOverModal(parseCarryOver(shot && shot.shot.carry_over));
   updateEditCost();
   // openModal adds the .open class (so Escape/backdrop dismissal and
@@ -5848,6 +5879,9 @@ function onExportChange(e){   // Shotlist tab's Export select
 async function runExport(v){
   if (!v) return;
   const parts = v.split('|');
+  // Selected-rows export: JSON POST (the CSRF guard requires
+  // application/json) carrying the ticked rows' Order values.
+  if (parts[0] === 'shotlist_sel') return runSelectionExport(parts[1]);
   // fetch + blob download instead of navigating window.location — an error or a
   // non-attachment response there would replace the whole SPA.
   const building = toast('Export started — building download…', {timeout: 60000});
@@ -5865,6 +5899,47 @@ async function runExport(v){
     setTimeout(() => URL.revokeObjectURL(url), 10000);
     building.remove();
     toast('Export ready — check your downloads');
+  } catch (err){
+    building.remove();
+    toast(err.message, {error: true});
+  }
+}
+/* Selected-rows export (Shotlist tab): POSTs the ticked rows' Order values to
+   /api/shotlist_export and downloads the returned blob. Mirrors runExport's
+   blob + Content-Disposition filename handling. An empty tick selection sends
+   an empty list, which the server reads as "export every row". */
+async function runSelectionExport(fmt){
+  if (fmt !== 'csv' && fmt !== 'zip') return;
+  const orders = [...document.querySelectorAll('#slBody .sl-check:checked')]
+    .map(cb => {
+      const tr = cb.closest('tr');
+      return tr ? (tr.getAttribute('data-order') || '').trim() : '';
+    }).filter(Boolean);
+  const exportingAll = !orders.length;
+  const building = toast(exportingAll
+    ? 'Export started — building download\u2026'
+    : 'Export started — ' + orders.length + ' selected row' + (orders.length === 1 ? '' : 's') + '\u2026',
+    {timeout: 60000});
+  try {
+    const r = await fetch('api/shotlist_export', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({orders: orders, format: fmt})
+    });
+    if (!r.ok) throw new Error('Export failed (HTTP ' + r.status + ')');
+    const blob = await r.blob();
+    const cd = r.headers.get('Content-Disposition') || '';
+    const m = /filename\*?=(?:UTF-8''|")?([^";]+)/i.exec(cd);
+    const name = m ? decodeURIComponent(m[1].replace(/"$/, '')) : ('shotlist_selected.' + fmt);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    building.remove();
+    toast(exportingAll
+      ? 'Export ready — nothing was ticked, so every row was exported; check your downloads'
+      : 'Export ready — ' + orders.length + ' row' + (orders.length === 1 ? '' : 's') + '; check your downloads');
   } catch (err){
     building.remove();
     toast(err.message, {error: true});
@@ -6457,6 +6532,9 @@ document.addEventListener('click', e => {
   else if (act === 'clearSource') genericClearSource();
 });
 $('genericProvider').addEventListener('change', renderGenericModels);
+// A model change swaps the tier list: xhigh/max exist for GPT Image 2.5 only.
+['genModelSel','editModel'].forEach(id =>
+  $(id).addEventListener('change', fillQualitySelects));
 $('genericModel').addEventListener('change', () => {
   renderGenericAspects();   /* the ratio menu is per-model - must follow it */
   updateGenericMode();

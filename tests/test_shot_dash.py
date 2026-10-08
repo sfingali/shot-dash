@@ -12,6 +12,7 @@ import os
 import json
 import threading
 import time
+import zipfile
 
 import pytest
 
@@ -1424,10 +1425,12 @@ def test_generic_model_spec_lookup_and_edit_mode_rejection():
 # (provider, model) -> quality values the UI may offer. Spelled out per model
 # so a change to the capability matrix has to be made deliberately here.
 _ALL_QUALITIES = ["auto", "low", "medium", "high"]
+# GPT Image 2.5's native enum is wider; GPT Image 2/1 reject the extras.
+_ALL_QUALITIES_XHIGH = ["auto", "low", "medium", "high", "xhigh", "max"]
 GENERIC_QUALITY_EXPECTED = {
     ("openai", "gpt-image-2"): _ALL_QUALITIES,
-    ("openai", "gpt-image-2.5-sunburst"): _ALL_QUALITIES,
-    ("openai", "gpt-image-2.5-flare"): _ALL_QUALITIES,
+    ("openai", "gpt-image-2.5-sunburst"): _ALL_QUALITIES_XHIGH,
+    ("openai", "gpt-image-2.5-flare"): _ALL_QUALITIES_XHIGH,
     ("openai", "gpt-image-1"): _ALL_QUALITIES,
     ("bfl", "flux-2-klein-4b"): [],
     ("bfl", "flux-2-klein-9b"): [],
@@ -1560,6 +1563,57 @@ def test_generic_quality_args_per_model_mapping():
             q("openai", "gpt-image-2", bad)
     with pytest.raises(shot_dash.ApiError):
         q("fal", "fal-ai/does-not-exist", "high")
+
+
+def test_quality_levels_are_per_model():
+    # GPT Image 2.5 has a wider native enum; GPT Image 2/1 reject the extra
+    # tiers, so the extended enum must stay per-model.
+    for mid in ("gpt-image-2.5-sunburst", "gpt-image-2.5-flare"):
+        assert shot_dash.quality_levels_for(mid) == \
+            shot_dash.QUALITY_LEVELS_XHIGH
+    for mid in ("gpt-image-2", "gpt-image-1"):
+        assert shot_dash.quality_levels_for(mid) == shot_dash.QUALITY_LEVELS
+    for mid in shot_dash.IMAGE_MODELS:
+        assert ("xhigh" in shot_dash.quality_levels_for(mid)) is \
+            (mid in shot_dash.QUALITY_LEVELS_BY_MODEL), mid
+    # xhigh/max are deliberately unpriced - no invented cost string.
+    assert "xhigh" not in shot_dash.QUALITY_COST
+    assert "max" not in shot_dash.QUALITY_COST
+
+
+def test_generic_quality_gate_allows_extra_tiers_only_for_2_5():
+    q = shot_dash.generic_quality_args
+    for tier in ("xhigh", "max"):
+        for mid in ("gpt-image-2.5-sunburst", "gpt-image-2.5-flare"):
+            assert q("openai", mid, tier) == {"quality": tier}
+        for mid in ("gpt-image-2", "gpt-image-1"):
+            with pytest.raises(shot_dash.ApiError):
+                q("openai", mid, tier)
+    # The parser accepts them so they can reach the per-model gate.
+    assert shot_dash.generic_parse_quality("xhigh") == "xhigh"
+    assert shot_dash.generic_parse_quality(" MAX ") == "max"
+
+
+def test_requested_quality_is_gated_per_model(monkeypatch):
+    # requested_quality is the main-tab gate: a tier the chosen model cannot
+    # take must raise, never reach the provider.
+    monkeypatch.setattr(shot_dash, "ctx", lambda: {
+        "project": {"quality": "medium", "model": "gpt-image-2"}})
+    rq = shot_dash.requested_quality
+    assert rq({"model": "gpt-image-2.5-sunburst", "quality": "xhigh"}) == "xhigh"
+    assert rq({"model": "gpt-image-2.5-flare", "quality": "max"}) == "max"
+    assert rq({"model": "gpt-image-2", "quality": "high"}) == "high"
+    assert rq({}) == "medium"                      # project default
+    for bad in ("xhigh", "max"):
+        with pytest.raises(shot_dash.ApiError):
+            rq({"model": "gpt-image-2", "quality": bad})
+    with pytest.raises(shot_dash.ApiError):
+        rq({"model": "gpt-image-1", "quality": "max"})
+    # A project default the model cannot take falls back instead of 400ing.
+    monkeypatch.setattr(shot_dash, "ctx", lambda: {
+        "project": {"quality": "xhigh", "model": "gpt-image-2"}})
+    assert rq({"model": "gpt-image-2"}) == "medium"
+    assert rq({"model": "gpt-image-2.5-sunburst"}) == "xhigh"
 
 
 def test_generic_count_arg_and_native_batch_matrix():
@@ -2371,6 +2425,85 @@ def test_prompt_fill_rejects_null_and_overlong_output(monkeypatch):
             lambda *a, _c=content, **k: {"choices": [{"message":
                                                       {"content": _c}}]})
         assert _api_error(shot_dash.generic_prompt_fill, "grain").status == 502
+
+
+@pytest.mark.parametrize("scenario", [
+    "shots-last", "shots-first", "refs-failure", "shotlist-failure", "refs-pending",
+])
+def test_refresh_data_updates_edited_images_independently(scenario):
+    """Execute the real refresh coordinator with controlled fetch completion.
+
+    After editShot has selected v2, unrelated reads must not leave the viewer
+    on v1; the shotlist must render from the refreshed sceneThumbs regardless
+    of request order. Node runs the inline JS without a browser dependency.
+    """
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to execute the inline-JS regression")
+    html = open(os.path.join(os.path.dirname(shot_dash.__file__),
+                             "index.html")).read()
+    start = "function refreshData(){"
+    end = "function refreshAll(){"
+    assert html.count(start) == html.count(end) == 1
+    refresh_js = html.split(start, 1)[1].split(end, 1)[0]
+    harness = r"""
+const scenario = process.argv[1];
+const S = {selectedKey: 'v2.png', current: 'v1.png', sceneThumbs: {'7': 'v1.png'}};
+const displayed = {viewer: 'v1.png', shotlist: 'v1.png'};
+const errors = [];
+const toast = message => errors.push(message);
+function deferred(){
+  let resolve, reject;
+  const promise = new Promise((a,b) => { resolve=a; reject=b; });
+  return {promise, resolve, reject};
+}
+const shots = deferred(), refs = deferred(), shotlist = deferred();
+async function fetchShots(){
+  await shots.promise;
+  S.current = 'v2.png'; S.sceneThumbs['7'] = 'v2.png';
+}
+function fetchRefs(){ return refs.promise; }
+async function fetchShotlist(){ await shotlist.promise; renderShotlist(); }
+function renderShotlist(){ displayed.shotlist = S.sceneThumbs['7']; }
+function fetchCosts(){}
+async function fetchPresentations(){}
+function shotByKey(key){ return key === S.current; }
+function selectShot(key){ displayed.viewer = key; }
+function clearViewer(){ displayed.viewer = null; }
+const tick = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+  const done = refreshData();
+  if (scenario === 'shots-first'){
+    shots.resolve(); await tick(); shotlist.resolve(); refs.resolve();
+  } else if (scenario === 'refs-pending'){
+    shots.resolve(); shotlist.resolve(); await tick();
+    displayed.beforeRefs = displayed.viewer;
+    refs.resolve();
+  } else {
+    if (scenario === 'shotlist-failure') shotlist.reject(new Error('shotlist failed'));
+    else shotlist.resolve();
+    if (scenario === 'refs-failure') refs.reject(new Error('refs failed'));
+    else refs.resolve();
+    await tick(); shots.resolve();
+  }
+  await done; await tick();
+  console.log(JSON.stringify({displayed, errors}));
+})().catch(e => {console.error(e); process.exitCode=1;});
+"""
+    result = subprocess.run([node, "-e", start + refresh_js + harness, scenario],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    state = json.loads(result.stdout)
+    assert state["displayed"]["viewer"] == "v2.png", state
+    assert state["displayed"]["shotlist"] == "v2.png", state
+    if scenario == "refs-pending":
+        assert state["displayed"]["beforeRefs"] == "v2.png", state
+    expected_errors = {"refs-failure": ["refs failed"],
+                       "shotlist-failure": ["shotlist failed"]}
+    assert state["errors"] == expected_errors.get(scenario, []), state
 
 
 # --- concurrent generic generations (2026-09-08) ---------------------------
@@ -3651,3 +3784,184 @@ def test_added_headings_are_numbered_as_printed(numbers, expected):
     scenes = [{"number": n or str(i + 1), "number_source": "script" if n else "auto"}
               for i, n in enumerate(numbers)]
     assert [s["number"] for s in shot_dash.number_added_headings(scenes)] == expected
+
+# ==== Selectable shotlist export (POST /api/shotlist_export) ================
+
+@pytest.fixture
+def shotlist_export_project(presentations_project, tmp_path):
+    """Shots + shotlist + a frames dir for the selectable-export endpoint.
+
+    Resolution matrix: Order 1 exact Setup join, 2 blank Setup -> Scene
+    fallback, 3 exact, 4 Setup resolves but the file is absent on disk,
+    5 nothing resolves. scene_number 9 has no shot.
+    """
+    handler, _ = presentations_project
+    shots = []
+    for sc, sn, of in [("1", "1", "shot_a.png"),
+                       ("1", "2", "shot_b.png"),
+                       ("2", "1", "shot_c.png"),
+                       ("3", "1", "shot_d.png")]:
+        row = {c: "" for c in shot_dash.CSV_COLUMNS}
+        row.update(scene_number=sc, shot_number=sn, output_file=of,
+                   status="approved")
+        shots.append(row)
+    shot_dash.write_csv(shots, shot_dash.CSV_COLUMNS)
+
+    sl = []
+    for order, scene, setup in [("1", "1", "shot_a.png"),
+                                ("2", "1", ""),
+                                ("3", "2", "shot_c.png"),
+                                ("4", "3", "shot_d.png"),
+                                ("5", "9", "shot_missing.png")]:
+        row = {c: "" for c in shot_dash.SHOTLIST_COLUMNS}
+        row.update({"Order": order, "Scene": scene, "Setup": setup,
+                    "Description": "row " + order})
+        sl.append(row)
+    shot_dash.write_shotlist(sl)
+
+    frames = tmp_path / "first" / "frames"
+    frames.mkdir(parents=True, exist_ok=True)
+    for fn in ("shot_a.png", "shot_b.png", "shot_c.png"):
+        (frames / fn).write_bytes(b"\x89PNG\r\n\x1a\n" + fn.encode())
+
+    handler.downloads = []
+
+    def _download(body, content_type, filename, extra_headers=None):
+        handler.downloads.append({"body": body, "content_type": content_type,
+                                  "filename": filename,
+                                  "headers": dict(extra_headers or {})})
+
+    handler._download = _download
+    return handler
+
+
+def _sl_export(handler, **data):
+    return shot_dash.Handler.POST_ROUTES["/api/shotlist_export"](handler, data)
+
+
+def _sl_rows(body):
+    return list(csv.DictReader(io.StringIO(body.decode("utf-8"))))
+
+
+def _sl_header(body):
+    return next(csv.reader(io.StringIO(body.decode("utf-8"))))
+
+
+def test_shotlist_export_route_registered():
+    route = shot_dash.Handler.POST_ROUTES["/api/shotlist_export"]
+    assert route is shot_dash.Handler.api_shotlist_export
+
+
+def test_shotlist_export_explicit_orders_are_exactly_those_rows(shotlist_export_project):
+    h = shotlist_export_project
+    _sl_export(h, orders=["3", "1"], format="csv")
+    d = h.downloads[-1]
+    assert d["content_type"] == "text/csv"
+    assert d["filename"].startswith("first_shotlist_selected_")
+    assert d["filename"].endswith(".csv")
+    # rows come out in shotlist (Order) order, not in the order asked for
+    assert [r["Order"] for r in _sl_rows(d["body"])] == ["1", "3"]
+
+
+def test_shotlist_export_empty_and_missing_orders_export_all(shotlist_export_project):
+    h = shotlist_export_project
+    _sl_export(h, orders=[], format="csv")
+    assert [r["Order"] for r in _sl_rows(h.downloads[-1]["body"])] == \
+        ["1", "2", "3", "4", "5"]
+    _sl_export(h, format="csv")            # key omitted entirely
+    assert [r["Order"] for r in _sl_rows(h.downloads[-1]["body"])] == \
+        ["1", "2", "3", "4", "5"]
+
+
+def test_shotlist_export_unknown_orders_are_ignored(shotlist_export_project):
+    h = shotlist_export_project
+    _sl_export(h, orders=["2", "999"], format="csv")
+    assert [r["Order"] for r in _sl_rows(h.downloads[-1]["body"])] == ["2"]
+    # none of the given orders exist -> fall back to the whole shotlist
+    _sl_export(h, orders=["777"], format="csv")
+    assert [r["Order"] for r in _sl_rows(h.downloads[-1]["body"])] == \
+        ["1", "2", "3", "4", "5"]
+
+
+def test_shotlist_export_csv_appends_still_and_thumb_as_last_columns(shotlist_export_project):
+    h = shotlist_export_project
+    _sl_export(h, orders=[], format="csv")
+    header = _sl_header(h.downloads[-1]["body"])
+    assert header[:len(shot_dash.SHOTLIST_COLUMNS)] == shot_dash.SHOTLIST_COLUMNS
+    assert header[len(shot_dash.SHOTLIST_COLUMNS):] == ["Still", "Thumb"]
+
+
+def test_shotlist_export_still_resolution_matrix(shotlist_export_project):
+    h = shotlist_export_project
+    _sl_export(h, orders=[], format="csv")
+    by_order = {r["Order"]: r for r in _sl_rows(h.downloads[-1]["body"])}
+    # exact Setup == output_file join
+    assert by_order["1"]["Still"] == "shot_a.png"
+    assert by_order["1"]["Thumb"] == "/api/thumb/frame/shot_a.png"
+    # blank Setup -> first shot of the row's Scene
+    assert by_order["2"]["Still"] == "shot_a.png"
+    # another exact join
+    assert by_order["3"]["Still"] == "shot_c.png"
+    # Setup resolves against the shots CSV even though no file exists on disk
+    assert by_order["4"]["Still"] == "shot_d.png"
+
+
+def test_shotlist_export_unmatched_row_still_exports_blank(shotlist_export_project):
+    h = shotlist_export_project
+    _sl_export(h, orders=["5"], format="csv")   # Setup matches no shot
+    rows = _sl_rows(h.downloads[-1]["body"])
+    assert [r["Order"] for r in rows] == ["5"]
+    assert rows[0]["Still"] == "" and rows[0]["Thumb"] == ""
+
+
+def test_shotlist_export_zip_contains_csv_and_deduped_stills(shotlist_export_project):
+    h = shotlist_export_project
+    _sl_export(h, orders=["1", "2", "3"], format="zip")
+    d = h.downloads[-1]
+    assert d["content_type"] == "application/zip"
+    assert d["filename"].startswith("first_shotlist_selected_")
+    assert d["filename"].endswith(".zip")
+    with zipfile.ZipFile(io.BytesIO(d["body"])) as zf:
+        names = zf.namelist()
+        csv_inside = zf.read("shotlist.csv")
+        assert "shotlist.csv" in names
+        assert "stills/shot_a.png" in names
+        assert "stills/shot_c.png" in names
+        assert "stills/shot_b.png" not in names          # never referenced
+        assert names.count("stills/shot_a.png") == 1     # rows 1+2 share it
+    # the embedded CSV is byte-identical to the plain csv export of those rows
+    _sl_export(h, orders=["1", "2", "3"], format="csv")
+    assert csv_inside == h.downloads[-1]["body"]
+    assert d["headers"]["X-Stills-Included"] == "2"
+    assert d["headers"]["X-Stills-Skipped"] == "0"
+
+
+def test_shotlist_export_zip_skips_missing_files_and_counts_them(shotlist_export_project):
+    h = shotlist_export_project
+    _sl_export(h, format="zip")   # all rows; shot_d.png has no file on disk
+    d = h.downloads[-1]
+    with zipfile.ZipFile(io.BytesIO(d["body"])) as zf:
+        names = zf.namelist()
+    assert "stills/shot_a.png" in names and "stills/shot_c.png" in names
+    assert not any(n.startswith("stills/shot_d") for n in names)
+    assert d["headers"]["X-Stills-Included"] == "2"
+    assert d["headers"]["X-Stills-Skipped"] == "1"
+
+
+def test_shotlist_export_validates_format_and_orders(shotlist_export_project):
+    h = shotlist_export_project
+    with pytest.raises(shot_dash.ApiError, match="format must be"):
+        _sl_export(h, orders=["1"], format="xml")
+    with pytest.raises(shot_dash.ApiError, match="orders must be a list"):
+        _sl_export(h, orders="1", format="csv")
+
+
+def test_shotlist_row_still_rel_helper():
+    shots = [{"scene_number": "1", "output_file": "a.png"},
+             {"scene_number": "1", "output_file": "b.png"}]
+    assert shot_dash.shotlist_row_still_rel(
+        {"Setup": " b.png ", "Scene": "9"}, shots) == "b.png"       # Setup wins
+    assert shot_dash.shotlist_row_still_rel(
+        {"Setup": "", "Scene": "1"}, shots) == "a.png"              # scene fallback
+    assert shot_dash.shotlist_row_still_rel(
+        {"Setup": "nope.png", "Scene": "9"}, shots) == ""
