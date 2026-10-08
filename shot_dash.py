@@ -71,6 +71,7 @@ import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -136,7 +137,24 @@ REF_ARCHIVE = "_archive"
 REF_BIN = "_archive/_bin"
 
 QUALITY_LEVELS = ("low", "medium", "high")
+# GPT Image 2.5 adds two native tiers above "high". They are legal ONLY for
+# the 2.5 models - GPT Image 2/1 reject them - so they stay out of
+# QUALITY_LEVELS and no selector can offer a tier the chosen model cannot
+# honour.
+QUALITY_LEVELS_XHIGH = ("low", "medium", "high", "xhigh", "max")
+QUALITY_LEVELS_BY_MODEL = {
+    "gpt-image-2.5-sunburst": QUALITY_LEVELS_XHIGH,
+    "gpt-image-2.5-flare": QUALITY_LEVELS_XHIGH,
+}
+# OpenAI publishes no per-image cost for 2.5 (its cost calculator covers GPT
+# Image 2 only), so xhigh/max are deliberately absent from QUALITY_COST: the
+# UI shows no estimate and the CSV records none rather than inventing one.
 QUALITY_COST = {"low": "$0.02", "medium": "$0.07", "high": "$0.19"}
+
+
+def quality_levels_for(model_id):
+    """The native quality enum this model accepts (main tab)."""
+    return QUALITY_LEVELS_BY_MODEL.get(model_id, QUALITY_LEVELS)
 
 # Image model registry. To add a model, add an entry here (and per-model
 # request shaping in openai_generate_image / openai_edit_image if its API
@@ -229,6 +247,20 @@ GENERIC_PROVIDERS = {
 
 GENERIC_ASPECTS = ("landscape", "square", "portrait")
 GENERIC_QUALITIES = ("auto", "low", "medium", "high")
+# Generic-tab twin of QUALITY_LEVELS_XHIGH (no project default there).
+GENERIC_QUALITIES_XHIGH = ("auto", "low", "medium", "high", "xhigh", "max")
+# Everything generic_parse_quality accepts; the per-model gate lives in
+# generic_quality_args, which rejects a tier the chosen model cannot take.
+GENERIC_SETTABLE_QUALITIES = GENERIC_QUALITIES_XHIGH
+
+
+def generic_quality_values(provider, model_id):
+    """Quality values settable on the wire for this model. A model with no
+    quality knob still accepts the shared set and ignores it (see
+    generic_quality_args)."""
+    if provider == "openai" and model_id in QUALITY_LEVELS_BY_MODEL:
+        return GENERIC_QUALITIES_XHIGH
+    return GENERIC_QUALITIES
 GENERIC_DEFAULT_QUALITY = "medium"
 GENERIC_MAX_IMAGES = 4
 
@@ -624,7 +656,7 @@ def generic_quality_options(provider, model_id):
     """Quality values the UI may offer for this model. Empty = fixed model."""
     generic_model_spec(provider, model_id)   # unknown pair -> ApiError
     if provider == "openai":
-        return list(GENERIC_QUALITIES)
+        return list(generic_quality_values(provider, model_id))
     if provider == "bfl":
         return list(GENERIC_QUALITIES) if model_id == "flux-2-flex" else []
     if (model_id in _FAL_STEP_MODELS or model_id in _FAL_ENUM_QUALITY_MODELS
@@ -641,10 +673,11 @@ def generic_quality_args(provider, model_id, quality):
     an unrelated parameter would change the image for reasons the user never
     asked for.
     """
-    if quality not in GENERIC_QUALITIES:
-        raise ApiError("Quality must be one of: "
-                       + ", ".join(GENERIC_QUALITIES), 400)
     generic_model_spec(provider, model_id)
+    allowed = generic_quality_values(provider, model_id)
+    if quality not in allowed:
+        raise ApiError("Quality for %s must be one of: " % model_id
+                       + ", ".join(allowed), 400)
     if provider == "openai" or model_id in _FAL_ENUM_QUALITY_MODELS:
         return {"quality": quality}   # native enum, "auto" included
     if quality == "auto":
@@ -680,9 +713,9 @@ def generic_parse_quality(value):
     if value is None or value == "":
         return GENERIC_DEFAULT_QUALITY
     q = str(value).strip().lower()
-    if q not in GENERIC_QUALITIES:
+    if q not in GENERIC_SETTABLE_QUALITIES:
         raise ApiError("Quality must be one of: "
-                       + ", ".join(GENERIC_QUALITIES), 400)
+                       + ", ".join(GENERIC_SETTABLE_QUALITIES), 400)
     return q
 
 
@@ -1108,19 +1141,23 @@ def active_project():
     return ctx()["project"]
 
 
-def active_quality():
+def active_quality(model_id=None):
     q = (active_project().get("quality") or "medium").lower()
-    return q if q in QUALITY_LEVELS else "medium"
+    allowed = quality_levels_for(model_id or active_model())
+    return q if q in allowed else "medium"
 
 
 def requested_quality(data):
     """Per-request quality override: use the request's 'quality' when given
-    (must be a valid level), else the project default."""
+    (must be one the request's model accepts), else the project default."""
+    model = requested_model(data)
+    allowed = quality_levels_for(model)
     q = str(data.get("quality") or "").strip().lower()
     if not q:
-        return active_quality()
-    if q not in QUALITY_LEVELS:
-        raise ApiError("Quality must be one of: " + ", ".join(QUALITY_LEVELS))
+        return active_quality(model)
+    if q not in allowed:
+        raise ApiError("Quality for %s must be one of: %s"
+                       % (model, ", ".join(allowed)))
     return q
 
 
@@ -2132,6 +2169,37 @@ def sort_shotlist(rows):
         except ValueError:
             return 0.0
     rows.sort(key=keyf)
+
+
+def shotlist_row_still_rel(row, shots):
+    """Frames-dir-relative still path for a shotlist row, or "" when nothing
+    resolves. Primary join: the shot whose output_file equals the row's Setup
+    (both stripped, exact) - the same identity api_shotlist_sync uses.
+    Fallback (the rule the UI's slThumbCell follows via sceneThumbs): the
+    first shot whose scene_number equals the row's Scene. output_file is
+    already relative to the frames dir; no disk check happens here."""
+    setup = (row.get("Setup") or "").strip()
+    if setup:
+        for s in shots:
+            of = (s.get("output_file") or "").strip()
+            if of and of == setup:
+                return of
+    scene = (row.get("Scene") or "").strip()
+    if scene:
+        for s in shots:
+            if (s.get("scene_number") or "").strip() == scene:
+                return (s.get("output_file") or "").strip()
+    return ""
+
+
+def shotlist_still_url(rel):
+    """Root-relative /api/thumb/frame/ URL for a still path ("" when none).
+    The route builds the thumbnail on demand (make_thumbnail falls back to
+    the source), so the thumb file need not exist on disk."""
+    if not rel:
+        return ""
+    return "/api/thumb/frame/" + urllib.parse.quote(rel, safe="/")
+
 
 
 def parse_slugline(loc):
@@ -4471,7 +4539,8 @@ def openai_generate_image(prompt, key, quality=None, model=None):
     """Text-to-image via the active project's model + quality settings."""
     model = model if model in IMAGE_MODELS else active_model()
     spec = IMAGE_MODELS[model]
-    quality = quality if quality in QUALITY_LEVELS else active_quality()
+    quality = (quality if quality in quality_levels_for(model)
+               else active_quality(model))
     body = json.dumps({
         "model": model, "prompt": prompt, "n": 1,
         "size": spec["size"], "quality": quality,
@@ -4486,7 +4555,8 @@ def openai_generate_image(prompt, key, quality=None, model=None):
 def openai_edit_image(source_bytes, prompt, key, quality=None, model=None):
     model = model if model in IMAGE_MODELS else active_model()
     spec = IMAGE_MODELS[model]
-    quality = quality if quality in QUALITY_LEVELS else active_quality()
+    quality = (quality if quality in quality_levels_for(model)
+               else active_quality(model))
     boundary = "----Boundary" + os.urandom(16).hex()
 
     def part(lines):
@@ -5317,8 +5387,9 @@ def _commit_edit(old_file, img_bytes, edit_prompt, quality=None,
     SIDE EFFECTS: writes the new frame file AND rewrites the shots CSV.
     When carry_over is not None it is persisted on the shot row (it should
     already be a JSON string from parse_carry_over)."""
-    quality = quality if quality in QUALITY_LEVELS else active_quality()
     model = model if model in IMAGE_MODELS else active_model()
+    quality = (quality if quality in quality_levels_for(model)
+               else active_quality(model))
     with CSV_LOCK:
         rows, fieldnames = read_csv()
         # A concurrent generate/edit may have already bumped this shot
@@ -5339,7 +5410,7 @@ def _commit_edit(old_file, img_bytes, edit_prompt, quality=None,
         shot["status"] = "edited"
         shot["generation_method"] = "edit"
         shot["endpoint"] = "/v1/images/edits (multipart/form-data POST)"
-        shot["estimated_cost"] = QUALITY_COST.get(quality, "$0.07")
+        shot["estimated_cost"] = QUALITY_COST.get(quality, "")
         shot["quality"] = quality
         shot["model"] = model
         shot["prompt"] = edit_prompt
@@ -5419,7 +5490,7 @@ def generate_shot(data, batch_id=None, batch_file=None):
             shot["quality"] = quality
             shot["model"] = model
             shot["generation_method"] = shot.get("generation_method") or "generate"
-            shot["estimated_cost"] = QUALITY_COST.get(quality, "$0.07")
+            shot["estimated_cost"] = QUALITY_COST.get(quality, "")
             shot["iteration_count"] = str(new_v)
             if not shot.get("created_at"):
                 shot["created_at"] = time.strftime("%Y-%m-%d")
@@ -5679,13 +5750,15 @@ class Handler(BaseHTTPRequestHandler):
         self._file(filepath, CT.get(ext, "application/octet-stream"),
                    cache=cache)
 
-    def _download(self, body, content_type, filename):
+    def _download(self, body, content_type, filename, extra_headers=None):
         try:
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Disposition",
                              'attachment; filename="%s"' % filename)
             self.send_header("Content-Length", str(len(body)))
+            for _hk, _hv in (extra_headers or {}).items():
+                self.send_header(_hk, str(_hv))
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
@@ -5802,6 +5875,8 @@ class Handler(BaseHTTPRequestHandler):
                 "models": [{"id": mid, "label": IMAGE_MODELS[mid]["label"]}
                            for mid in IMAGE_MODELS],
                 "qualities": list(QUALITY_LEVELS),
+                "qualities_by_model": {mid: list(quality_levels_for(mid))
+                                       for mid in IMAGE_MODELS},
                 "costs": dict(QUALITY_COST),
             })
 
@@ -6615,7 +6690,8 @@ class Handler(BaseHTTPRequestHandler):
         if not prompt:
             raise ApiError("No prompt — enter one manually")
         require_openai_key()
-        q = quality if quality in QUALITY_LEVELS else active_quality()
+        q = (quality if quality in quality_levels_for(active_model())
+             else active_quality())
         cat = os.path.dirname(ref_file) or "misc"
         base_name = os.path.splitext(os.path.basename(ref_file))[0]
         out_dir = os.path.join(refs_dir(), cat)
@@ -7186,6 +7262,81 @@ class Handler(BaseHTTPRequestHandler):
                     write_csv(rows2, fn2)
         self._json({"ok": True, "created": created, "updated": 0})
 
+    def api_shotlist_export(self, data):
+        """POST /api/shotlist_export  {"orders": [...], "format": "csv"|"zip"}
+
+        Export the whole shotlist, or just the rows whose Order values were
+        given. Empty/missing orders - or a list none of whose values match the
+        current shotlist - export every row (the whole-shotlist behaviour).
+        Unknown Order values are ignored, never an error. 'csv' appends
+        Still/Thumb columns to the 25 SHOTLIST_COLUMNS; 'zip' bundles that CSV
+        plus the full-res stills under stills/. Missing/unreadable image files
+        are skipped and their count is surfaced in X-Stills-Skipped.
+        """
+        fmt = str(data.get("format") or "csv").strip().lower()
+        if fmt not in ("csv", "zip"):
+            raise ApiError("format must be 'csv' or 'zip'")
+        raw = data.get("orders")
+        if raw is None:
+            wanted = set()
+        elif isinstance(raw, list):
+            wanted = {str(o).strip() for o in raw if str(o or "").strip()}
+        else:
+            raise ApiError("orders must be a list")
+        with SHOTLIST_LOCK:
+            sl_rows = read_shotlist()
+        sort_shotlist(sl_rows)
+        if wanted:
+            chosen = [r for r in sl_rows
+                      if (r.get("Order") or "").strip() in wanted]
+            if not chosen:
+                chosen = list(sl_rows)   # nothing matched -> whole shotlist
+        else:
+            chosen = list(sl_rows)
+        with CSV_LOCK:
+            shots, _ = read_csv()
+        fields = SHOTLIST_COLUMNS + ["Still", "Thumb"]
+        out_rows, stills, seen = [], [], set()
+        for r in chosen:
+            rel = shotlist_row_still_rel(r, shots)
+            row = {c: r.get(c, "") for c in SHOTLIST_COLUMNS}
+            row["Still"] = rel
+            row["Thumb"] = shotlist_still_url(rel)
+            out_rows.append(row)
+            if rel:
+                base = os.path.basename(rel)
+                if base and base not in seen:
+                    seen.add(base)
+                    stills.append((base, rel))
+        body = csv_bytes(out_rows, fields)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        pname = _slug(active_project().get("name", "project")) or "project"
+        what = "shotlist_selected"
+        if fmt == "csv":
+            self._download(body, "text/csv",
+                           "%s_%s_%s.csv" % (pname, what, stamp))
+            return
+        skipped = 0
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("shotlist.csv", body)
+            for base, rel in stills:
+                fp = safe_path(frames_dir(), rel)
+                if not fp:
+                    fp = find_in_tree(frames_dir(), base)
+                try:
+                    if not fp:
+                        raise OSError("still not found")
+                    with open(fp, "rb") as f:
+                        zf.writestr("stills/" + base, f.read())
+                except OSError:
+                    skipped += 1
+        self._download(buf.getvalue(), "application/zip",
+                       "%s_%s_%s.zip" % (pname, what, stamp),
+                       extra_headers={
+                           "X-Stills-Included": str(len(stills) - skipped),
+                           "X-Stills-Skipped": str(skipped)})
+
     def api_shotlist_import(self, data):
         """Import CSV text into the shotlist. The CSV rides in the JSON
         body as {"csv": "..."} (the CSRF guard requires application/json).
@@ -7548,9 +7699,12 @@ class Handler(BaseHTTPRequestHandler):
         if field == "aspect_ratio" and value and not re.fullmatch(
                 r"\d+(\.\d+)?:\d+(\.\d+)?", value):
             raise ApiError("Aspect ratio looks like 2.39:1 or 16:9")
-        if field == "quality" and value not in QUALITY_LEVELS:
-            raise ApiError("Quality must be one of: "
-                           + ", ".join(QUALITY_LEVELS))
+        if field == "quality":
+            _qm = PROJECT.get("model") or DEFAULT_MODEL
+            _allowed = quality_levels_for(_qm)
+            if value not in _allowed:
+                raise ApiError("Quality for %s must be one of: %s"
+                               % (_qm, ", ".join(_allowed)))
         if field == "model" and value not in IMAGE_MODELS:
             raise ApiError("Unknown model: " + value)
         with PROJECT_LOCK:
@@ -7620,6 +7774,7 @@ Handler.POST_ROUTES = {
     "/api/shotlist_delete_bulk": Handler.api_shotlist_delete_bulk,
     "/api/shotlist_sync": Handler.api_shotlist_sync,
     "/api/shotlist_import": Handler.api_shotlist_import,
+    "/api/shotlist_export": Handler.api_shotlist_export,
     "/api/hero_create": Handler.api_hero_create,
     "/api/hero_update": Handler.api_hero_update,
     "/api/hero_delete": Handler.api_hero_delete,
