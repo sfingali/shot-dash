@@ -1,0 +1,223 @@
+[
+ {
+  "record_id": "SD-20261008-0019",
+  "scene_id": "6",
+  "status": "succeeded",
+  "canon_text_sources": [
+   {
+    "hero_id": "hero_65",
+    "name": "Ford F-250 Super Duty",
+    "type": "prop"
+   },
+   {
+    "hero_id": "hero_94",
+    "name": "The Suburban House — Exterior / Street",
+    "type": "location"
+   },
+   {
+    "hero_id": "hero_102",
+    "name": "The Suburban House — Driveway / Front Lawn",
+    "type": "location"
+   }
+  ],
+  "prompt": {
+   "final_prompt": "The camera drifts slowly up the driveway, capturing the suburban house with the parked Ford F-250 and gray Toyota Corolla. The scene is bathed in soft daylight, casting gentle shadows on the driveway. Keep this element exactly consistent — Ben's working truck, parked beside the Forester, with an old GPS deck he feeds \"1475 SHORE ROAD\" and a portable radio riding shotgun. Its solenoids are shorted by the Others — dash lights, no engine, two cables black and burnt under the hood in the rain. In the climax the Lady in White tears through its roof, the cab crumpling inward, \"entombing Marie and Jack\". Utilitarian dark paint, mud-flecked. Keep this element exactly consistent — The family home the camera drifts up to as the family emerges, F-250 and gray Forester parked. In the first alternate timeline it reads wrong by being *better*: garden tended, no for-sale sign, shutters pulled, a fresh flowerbed with small handprints in the clay that Ben traces with his fingers. In the second timeline the neighborhood around it has hollowed: \"Boarded up houses. Overgrown gardens and for sale signs. Like an exodus\". Contemporary; overcast domestic normalcy over dread. Keep this element exactly consistent — The drift up the driveway as the family emerges. In the siege: garden bushes on pale blue fire, The Mother in silent incantation, the Lady in White's grimy feet approaching; the dead Forester (dry CLICK, Sc. 230) and the screwdriver hot-wire under the hood while Marie holds the ax-line; the hand broken in the car door at escape. Overcast suburban light shattered by blue flame. Shot with 24mm lens. EXT. SUBURBAN HOME - DAY. Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film. Scope 2.39:1. No text, no watermark, no logos."
+  },
+  "source_input": {
+   "setup_instructions_verbatim": "The camera drifts slowly up the driveway, capturing the suburban house with the parked Ford F-250 and gray Toyota Corolla. The scene is bathed in soft daylight, casting gentle shadows on the driveway.",
+   "characters": null,
+   "lens": "24mm",
+   "scene_heading": "EXT. SUBURBAN HOME - DAY",
+   "scene_location": "EXT. SUBURBAN HOME - DAY",
+   "scene_fountain_text": "",
+   "llm_setup_choice": {
+    "beat": "Drift up the driveway.",
+    "framing": "wide",
+    "lens": "24mm"
+   }
+  }
+ },
+ {
+  "record_id": "SD-20261008-0033",
+  "scene_id": "31",
+  "status": "succeeded",
+  "canon_text_sources": [
+   {
+    "hero_id": "hero_131",
+    "name": "Ben — Cabin / Mechanic",
+    "type": "character_variant"
+   },
+   {
+    "hero_id": "hero_81",
+    "name": "Ben's House Keys",
+    "type": "prop"
+   }
+  ],
+  "prompt": {
+   "final_prompt": "Ben is seen unloading flat-packed boxes from the pickup truck, wearing flannel and jeans. The camera focuses on his actions and the child's double swing in the background, which briefly draws his attention. Keep this element exactly consistent — VARIANT — CABIN / MECHANIC (Sc. 26–124): Ben in his element and his exile — flannel, worn jeans, work boots, sleeves that ride up over the tattoos. He guts and rebuilds the cabin: loppers clearing branches from the windows (Sc. 38), floorboards levered over the crawl-space, new wire crimped to old by stove-light (Sc. 51), burnt solenoids soldered (Sc. 124). The faded Ace of Hearts is glimpsed by Terry as Ben peels a fifty from his envelope on the forest road (Sc. 68). He quickdraws six rounds into tomato cans at twelve feet (Sc. 49); builds an improvised bulb-pipe and gets high, catching his own reflection in the black window (Sc. 71–73). Palette here: tungsten cabin gloom, dark flannel, oil and sawdust.\n\nCOMMON BASE (invariant, shared by all variants): Jonathan Rhys Meyers — cast. Broad-shouldered man in his mid-40s with a mechanic's build and calloused, capable hands; dark, slightly-receding hair, a strong jaw that works with suppressed emotion. A faded black-ink Ace of Hearts tattoo sits on his inner wrist — the mark of a New Mexico crew for whom he was 'a wrench. I fixed problems' (Sc. 227); Waif reads it: 'Black ink is easier to get off... an ace of hearts. Which crew is that? New Mexico?' (Sc. 114). He instinctively pulls on a long-sleeve shirt to hide his tattoos (Sc. 1). Palette: earth tones — faded blue, gray, brown. Contemporary, working-class American. Keep this element exactly consistent — The loop's litmus object: Ben's key that will not turn in his own front door, tried \"again, and again\" under the Neighbor's stare, punched through screen-door netting instead — then, one timeline later, \"the door unlatches. The keys work\". Also: Marie unscrewing the cabin keys from her ring in the parking lot. Close on hands, brass, latch hardware. Shot with 35mm lens. EXT. FRONT YARD - CABIN - DAY. Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film. Scope 2.39:1. No text, no watermark, no logos."
+  },
+  "source_input": {
+   "setup_instructions_verbatim": "Ben is seen unloading flat-packed boxes from the pickup truck, wearing flannel and jeans. The camera focuses on his actions and the child's double swing in the background, which briefly draws his attention.",
+   "characters": "Ben",
+   "lens": "35mm",
+   "scene_heading": "EXT. FRONT YARD - CABIN - DAY",
+   "scene_location": "EXT. FRONT YARD - CABIN - DAY",
+   "scene_fountain_text": "",
+   "llm_setup_choice": {
+    "beat": "Ben retrieves boxes from the truck.",
+    "framing": "medium",
+    "lens": "35mm"
+   }
+  }
+ },
+ {
+  "record_id": "SD-20261008-0083",
+  "scene_id": "53",
+  "status": "succeeded",
+  "canon_text_sources": [
+   {
+    "hero_id": "hero_131",
+    "name": "Ben — Cabin / Mechanic",
+    "type": "character_variant"
+   },
+   {
+    "hero_id": "hero_4",
+    "name": "Jack — Domestic / Home Timeline",
+    "type": "character"
+   },
+   {
+    "hero_id": "hero_62",
+    "name": "Wardrobe Mirror",
+    "type": "prop"
+   }
+  ],
+  "prompt": {
+   "final_prompt": "In the mirror's reflection, Jack appears beside Ben, waving. The focus is on the supernatural element of Jack's presence, with Ben's expression of shock and disbelief mirrored in the glass. Keep this element exactly consistent — VARIANT — CABIN / MECHANIC (Sc. 26–124): Ben in his element and his exile — flannel, worn jeans, work boots, sleeves that ride up over the tattoos. He guts and rebuilds the cabin: loppers clearing branches from the windows (Sc. 38), floorboards levered over the crawl-space, new wire crimped to old by stove-light (Sc. 51), burnt solenoids soldered (Sc. 124). The faded Ace of Hearts is glimpsed by Terry as Ben peels a fifty from his envelope on the forest road (Sc. 68). He quickdraws six rounds into tomato cans at twelve feet (Sc. 49); builds an improvised bulb-pipe and gets high, catching his own reflection in the black window (Sc. 71–73). Palette here: tungsten cabin gloom, dark flannel, oil and sawdust.\n\nCOMMON BASE (invariant, shared by all variants): Jonathan Rhys Meyers — cast. Broad-shouldered man in his mid-40s with a mechanic's build and calloused, capable hands; dark, slightly-receding hair, a strong jaw that works with suppressed emotion. A faded black-ink Ace of Hearts tattoo sits on his inner wrist — the mark of a New Mexico crew for whom he was 'a wrench. I fixed problems' (Sc. 227); Waif reads it: 'Black ink is easier to get off... an ace of hearts. Which crew is that? New Mexico?' (Sc. 114). He instinctively pulls on a long-sleeve shirt to hide his tattoos (Sc. 1). Palette: earth tones — faded blue, gray, brown. Contemporary, working-class American. Keep this element exactly consistent — VARIANT — DOMESTIC / HOME TIMELINE (Sc. 3, 8, 188, 277): The warm, curious original. Signature poses: sitting on the edge of his bed in the dark holding a flashlight, waving his palm slowly at the wardrobe mirror — 'It kept moving... in the mirror' (Sc. 3); tracing his finger between the car-window glass and his face — 'I told you I was coming with you' (Sc. 8, reprised as the film's final image, Sc. 277–278); crayon pastels of a dark figure lording over stick people (Sc. 5); tipping a bucket of fish back into the sunlit lake (Sc. 188). Ordinary red-striped sneakers on his feet; in the crash his head is bisected, 'one eye moving in idle reflex' (Sc. 10). Palette here: warm child clutter, flashlight glow, innocence.\n\nCOMMON BASE (invariant, shared by all variants): Six-year-old boy, small and slight, with an unnerving alertness — eyes that catch reflections adults miss. Ordinary boy's clothes, t-shirt and jeans; his defining item is white canvas sneakers with two red stripes, identical to the jumper's (Sc. 10, 265). Shot at child's eye level, 35mm. Contemporary American kid — innocence with premonition underneath. Keep this element exactly consistent — The tall wardrobe mirror Jack and Ben face together as Jack waves his palm — \"It kept moving… in the mirror\" — and later father and reflection wave at each other over the sleeping boy. It recurs in Ben's cabin dream, where JACK appears beside him in the reflection, waving, and in the reset. Ben also confronts mirrors at his worst: the roulette chair set before the cabin mirror, the misfire scorch checked \"IN A MIRROR\". Slightly foxed glass, night-blue room, toys doubled in reflection. Shot with 85mm lens. INT. LODGE ROOM - CABIN - NIGHT. Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film. Scope 2.39:1. No text, no watermark, no logos."
+  },
+  "source_input": {
+   "setup_instructions_verbatim": "In the mirror's reflection, Jack appears beside Ben, waving. The focus is on the supernatural element of Jack's presence, with Ben's expression of shock and disbelief mirrored in the glass.",
+   "characters": "Ben, Jack",
+   "lens": "85mm",
+   "scene_heading": "INT. LODGE ROOM - CABIN - NIGHT",
+   "scene_location": "INT. LODGE ROOM - CABIN - NIGHT",
+   "scene_fountain_text": "",
+   "llm_setup_choice": {
+    "beat": "Jack waves in the mirror.",
+    "framing": "close-up",
+    "lens": "85mm"
+   }
+  }
+ },
+ {
+  "record_id": "SD-20261008-0117",
+  "scene_id": "75",
+  "status": "succeeded",
+  "canon_text_sources": [
+   {
+    "hero_id": "hero_47",
+    "name": "Cassette Recorder + Story Tape",
+    "type": "prop"
+   }
+  ],
+  "prompt": {
+   "final_prompt": "A tight shot of the cassette recorder's buttons as Ben rewinds the tape, then presses play. The tape reels spin, and the recorder emits a faint mechanical whir. Keep this element exactly consistent — A cassette recorder in a box under Jack's cabin bed, among Spanish language tapes — one tape in color, labeled \"Story tape\" in a child's scrawl with a picture. Ben presses play, gets tape hiss then Jack's voice — \"Once upon a time, there was a man who lived in a tree…\" — and drops it \"like it's something hot\". Drunk and high, he finally listens to the whole parable of the man who \"thought the tree was the whole world\" and the black bird saying \"you have to go down now,\" then hurls his glass at the wall. 1990s plastic technology; smudged labels, worn buttons. Shot with 50mm lens. INT. LODGE ROOM - CABIN - NIGHT. Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film. Scope 2.39:1. No text, no watermark, no logos."
+  },
+  "source_input": {
+   "setup_instructions_verbatim": "A tight shot of the cassette recorder's buttons as Ben rewinds the tape, then presses play. The tape reels spin, and the recorder emits a faint mechanical whir.",
+   "characters": "Ben",
+   "lens": "50mm",
+   "scene_heading": "INT. LODGE ROOM - CABIN - NIGHT",
+   "scene_location": "INT. LODGE ROOM - CABIN - NIGHT",
+   "scene_fountain_text": "",
+   "llm_setup_choice": {
+    "beat": "Ben rewinds and plays the tape.",
+    "framing": "insert",
+    "lens": "50mm"
+   }
+  }
+ },
+ {
+  "record_id": "SD-20261008-0302",
+  "scene_id": "185",
+  "status": "succeeded",
+  "canon_text_sources": [
+   {
+    "hero_id": "hero_50",
+    "name": "Small Blue Rubber Ball",
+    "type": "prop"
+   }
+  ],
+  "prompt": {
+   "final_prompt": "A close-up of Ben's hand as he runs it over his red knuckles, then bends down to pick up a small dinosaur toy from the floor, the lighting emphasizing the object's significance. Keep this element exactly consistent — Jack's small blue ball fished from behind the cabin armchair and set in an otherwise empty packing box; repurposed by Waif as the \"can of poison\" dropped in beside Schrödinger in the box demonstration, then tossed under the bed for the cat to chase. Single saturated blue accent in a brown room. Shot with 50mm lens. INT. LODGE ROOM - CABIN - DAY. Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film. Scope 2.39:1. No text, no watermark, no logos."
+  },
+  "source_input": {
+   "setup_instructions_verbatim": "A close-up of Ben's hand as he runs it over his red knuckles, then bends down to pick up a small dinosaur toy from the floor, the lighting emphasizing the object's significance.",
+   "characters": "Ben",
+   "lens": "50mm",
+   "scene_heading": "INT. LODGE ROOM - CABIN - DAY",
+   "scene_location": "INT. LODGE ROOM - CABIN - DAY",
+   "scene_fountain_text": "",
+   "llm_setup_choice": {
+    "beat": "Ben notices red knuckles and a toy.",
+    "framing": "insert",
+    "lens": "50mm"
+   }
+  }
+ },
+ {
+  "record_id": "SD-20261008-0330",
+  "scene_id": "200",
+  "status": "succeeded",
+  "canon_text_sources": [
+   {
+    "hero_id": "hero_41",
+    "name": "The Rules of Quantum Immortality (book)",
+    "type": "prop"
+   }
+  ],
+  "prompt": {
+   "final_prompt": "The camera focuses on Ben's hand as he pulls out the slender brown volume from the bookcase. The title 'HOLOGRAPHIC PROJECTION VIA QUASICRYSTAL LATTICES' is clearly visible on the cover. Keep this element exactly consistent — A slight felt-covered volume, no jacket, different from the physics textbooks it hides among on the cabin shelf. Title page: \"*THE RULES OF QUANTUM IMMORTALITY* by Q.R. PRESTON\"; pages yellowed \"but seemingly unread, as if just cut,\" with strange diagrams of branching realities and a diptych of a black cat dead and alive in a box device. Verso: a strange serpent-like insignia over \"PUBLISHED BY PAIMON PRESS, 1475 SHORE ROAD, NORTH HAVEN, N.Y.\", and a branching diagram \"like a bare winter oak\" from a point marked EVENT HORIZON. Waif calls it \"a classic… an info-hazard\"; a faceless psychiatrist first gave it to her in a padded room. Warm lamplight, cracked spine, diagram pages fanned open. Shot with 50mm lens. INT. HALLWAY - HOUSE - NIGHT. Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film. Scope 2.39:1. No text, no watermark, no logos."
+  },
+  "source_input": {
+   "setup_instructions_verbatim": "The camera focuses on Ben's hand as he pulls out the slender brown volume from the bookcase. The title 'HOLOGRAPHIC PROJECTION VIA QUASICRYSTAL LATTICES' is clearly visible on the cover.",
+   "characters": "Ben",
+   "lens": "50mm",
+   "scene_heading": "INT. HALLWAY - HOUSE - NIGHT",
+   "scene_location": "INT. HALLWAY - HOUSE - NIGHT",
+   "scene_fountain_text": "",
+   "llm_setup_choice": {
+    "beat": "Ben finds the book.",
+    "framing": "insert",
+    "lens": "50mm"
+   }
+  }
+ },
+ {
+  "record_id": "SD-20261008-0455",
+  "scene_id": "236",
+  "status": "succeeded",
+  "canon_text_sources": [
+   {
+    "hero_id": "hero_85",
+    "name": "The Cabin — Main Lodge Room",
+    "type": "location"
+   }
+  ],
+  "prompt": {
+   "final_prompt": "The camera captures the main lodge room from a corner, showing the entire space as the houselights illuminate it. The dusty desk, portable radio, and sagging sofa are visible, with shadows receding to reveal the undisturbed state of the room. The lighting is cool and desaturated, enhancing the eerie stillness. Keep this element exactly consistent — \"Dusty desk, portable radio, bookshelf. Sagging sofa near a cast-iron woodburner and TV. A master bed. Family portrait on the wall\". Floorboards creak; at night, deadbolts and internal wooden shutters make it \"a lamp-lit tomb of wood\". Key stagings: the felt book found among physics textbooks; floorboards levered over the crawl-space; the roulette chair before the mirror interrupted by BANG BANG at the door; Waif's split-screen suicide demonstration; the chisel, the sneaker reveal, and the gun in Ben's mouth. Warm tungsten and deep shadow; claustrophobic wide-lens interior feel. Shot with 24mm lens. INT. LODGE ROOM - CABIN - NIGHT. Desaturated palette, cool shadows. Photorealistic cinematic still from an indie horror film. Scope 2.39:1. No text, no watermark, no logos."
+  },
+  "source_input": {
+   "setup_instructions_verbatim": "The camera captures the main lodge room from a corner, showing the entire space as the houselights illuminate it. The dusty desk, portable radio, and sagging sofa are visible, with shadows receding to reveal the undisturbed state of the room. The lighting is cool and desaturated, enhancing the eerie stillness.",
+   "characters": null,
+   "lens": "24mm",
+   "scene_heading": "INT. LODGE ROOM - CABIN - NIGHT",
+   "scene_location": "INT. LODGE ROOM - CABIN - NIGHT",
+   "scene_fountain_text": "",
+   "llm_setup_choice": {
+    "beat": "Turning on the houselights.",
+    "framing": "wide",
+    "lens": "24mm"
+   }
+  }
+ }
+]

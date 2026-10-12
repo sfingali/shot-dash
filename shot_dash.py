@@ -751,7 +751,7 @@ LEGACY_LOOK = ("Desaturated palette, cool shadows. Photorealistic cinematic "
                "still from an indie horror film.")
 DEFAULT_ASPECT = "2.39:1"
 PROJECT_SETTING_KEYS = ("quality", "model", "file_prefix", "canon_dir",
-                        "look", "aspect_ratio")
+                        "look", "aspect_ratio", "prompt_system")
 _SCOPE_RATIOS = ("2.39:1", "2.40:1", "2.35:1", "2.388:1")
 
 
@@ -875,6 +875,7 @@ JOBS_LOCK = threading.Lock()
 DURABLE_JOBS_LOCK = threading.Lock()
 GENERIC_LOCK = threading.Lock()
 PROJECT_LOCK = threading.Lock()
+PROMPT_JOURNAL_LOCK = threading.Lock()
 SERVER_STARTED_AT = None  # set in main(); used to detect interrupted batches
 
 # CLI flags override the paths of the project loaded at startup only.
@@ -5352,6 +5353,8 @@ def clean_version_history(shot):
 
 def build_generation_prompt(shot):
     """Prompt from curated_description + lens/location/heroes/house style."""
+    if prompt_system() == "v2":
+        return _build_v2_generation_prompt(shot)
     if shot.get("prompt"):
         return shot["prompt"]
     curated = (shot.get("curated_description") or "").strip()
@@ -5374,6 +5377,95 @@ def build_generation_prompt(shot):
         parts.append("Keep this element exactly consistent — " + frag)
     parts.append(style_suffix(shot.get("aspect_ratio")))
     return ". ".join(parts)
+
+
+def prompt_system():
+    """Return the effective prompt compiler flag for the active project."""
+    override = os.environ.get("SHOTDASH_PROMPT_SYSTEM", "").strip().lower()
+    configured = str(active_project().get("prompt_system") or "v1").strip().lower()
+    return override if override in ("v1", "v2") else (
+        configured if configured in ("v1", "v2") else "v1")
+
+
+def _append_v2_prompt_journal(shot, compiled):
+    """Best-effort project-level provenance for a v2 compilation.
+
+    RequestJournal's standard storage is per-request under ``requests/``;
+    this bridge keeps its event serialization contract while writing the
+    milestone's required project-level append-only journal.
+    """
+    try:
+        # Keep all v2 imports lazy: v1 must not depend on the package existing.
+        from shotdash_v2.schema import RequestJournal, redact_secrets, utcnow
+
+        class _PromptJournal(RequestJournal):
+            def __init__(self, root):
+                self.prompt_path = Path(root) / "prompt_journal.jsonl"
+
+            def append_event(self, request_id, event):
+                record = dict(event)
+                record.setdefault("timestamp", utcnow())
+                line = json.dumps(redact_secrets(record),
+                                  ensure_ascii=False, sort_keys=True)
+                with open(self.prompt_path, "a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                return record
+
+        name = active_project().get("name", "the-waif")
+        state = (compiled.get("readiness") or {}).get("state")
+        event = {
+            "output_file": shot.get("output_file", ""),
+            "scene_number": shot.get("scene_number", ""),
+            "prompt_hash": compiled.get("prompt_hash", ""),
+            "request_fingerprint": compiled.get("request_fingerprint", ""),
+            "compiler_version": compiled.get("compiler_version", ""),
+            "readiness": state,
+            "readiness_state": state,
+            "review_reasons": list(compiled.get("review_reasons") or []),
+            "blocked_reasons": list(compiled.get("blocked_reasons") or []),
+            "timestamp": utcnow(),
+        }
+        with PROMPT_JOURNAL_LOCK:
+            _PromptJournal(project_dir(name)).append_event(None, event)
+    except Exception as exc:
+        print("Warning: could not write v2 prompt journal: %s" % exc)
+
+
+def _build_v2_generation_prompt(shot):
+    """Compile a live board row through prompt-system v2."""
+    # Deliberately local: a missing/broken v2 package must not affect v1
+    # import or operation, but must surface when v2 is explicitly selected.
+    from shotdash_v2.legacy_adapter import compile_board_row, load_library
+
+    name = active_project().get("name", "the-waif")
+    library_path = os.path.join(project_dir(name), "hero_assets.json")
+    library = load_library(library_path)
+    style = {
+        "look": project_look(),
+        "aspect_ratio": project_aspect(),
+        "model": active_model(),
+        "quality": active_quality(),
+    }
+    compiled = compile_board_row(
+        shot,
+        library,
+        scene_text=canon_scene_text(shot.get("scene_number")),
+        style=style,
+        model=style["model"],
+        quality=style["quality"],
+    )
+    _append_v2_prompt_journal(shot, compiled)
+    readiness = compiled.get("readiness") or {}
+    if readiness.get("state") == "blocked":
+        reasons = compiled.get("blocked_reasons") or []
+        if not reasons:
+            reasons = readiness.get("blocked_reasons") or []
+        raise ApiError("v2 prompt compilation blocked: %s" %
+                       ("; ".join(str(reason) for reason in reasons)
+                        or "unknown blocking reason"))
+    return compiled["prompt"]
 
 
 def hero_regen_prompt(hero):
@@ -7702,7 +7794,8 @@ class Handler(BaseHTTPRequestHandler):
         can only be set via the --canon-dir CLI flag."""
         field = data.get("field")
         value = str(data.get("value", "") or "").strip()
-        if field not in ("quality", "model", "file_prefix", "look", "aspect_ratio"):
+        if field not in ("quality", "model", "file_prefix", "look",
+                         "aspect_ratio", "prompt_system"):
             raise ApiError("Unknown project setting: %r" % field)
         if field == "look" and len(value) > 600:
             raise ApiError("Keep the look under 600 characters")
@@ -7717,6 +7810,8 @@ class Handler(BaseHTTPRequestHandler):
                                % (_qm, ", ".join(_allowed)))
         if field == "model" and value not in IMAGE_MODELS:
             raise ApiError("Unknown model: " + value)
+        if field == "prompt_system" and value not in ("v1", "v2"):
+            raise ApiError("Prompt system must be v1 or v2")
         with PROJECT_LOCK:
             if not PROJECT.get("name"):
                 raise ApiError("No project loaded — restart or switch to a "
