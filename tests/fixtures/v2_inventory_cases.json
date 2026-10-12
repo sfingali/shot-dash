@@ -1,0 +1,621 @@
+{
+  "source": "/opt/data/shotdash_prompt_audit/generations.jsonl; hero_assets.json read-only snapshot",
+  "records": [
+    {
+      "record_id": "SD-20261008-0004",
+      "scene_id": "3",
+      "source_input": {
+        "setup_instructions_verbatim": "Ben eases open the door and sits beside Jack on the bed. Jack holds a flashlight, casting a soft glow on their faces. The room is dimly lit, with shadows accentuating their expressions.",
+        "setup_instructions_is": "the LLM-generated \"instructions\" string for this setup (the source shot description)",
+        "llm_setup_choice": {
+          "framing": "medium",
+          "lens": "35mm",
+          "beat": "Ben enters and sits beside Jack.",
+          "characters": [
+            "BEN",
+            "JACK"
+          ],
+          "heroes_requested": [
+            {
+              "id": "hero_138",
+              "name": "Ben (base)"
+            },
+            {
+              "id": "hero_4",
+              "name": "Jack — Domestic / Home Timeline"
+            },
+            {
+              "id": "hero_46",
+              "name": "Jack's Flashlight"
+            }
+          ],
+          "instructions": "Ben eases open the door and sits beside Jack on the bed. Jack holds a flashlight, casting a soft glow on their faces. The room is dimly lit, with shadows accentuating their expressions."
+        },
+        "scene_heading": "INT. JACK'S BEDROOM - HOUSE - NIGHT",
+        "scene_location": "INT. JACK'S BEDROOM - HOUSE - NIGHT",
+        "scene_fountain_text": "Ben eases open the door. JACK (6), is sitting on the edge\n\nof the bed holding a flashlight.\n\nBEN\n\nHey buddy. Whatcha doing?\n\nJACK\n\nI wanna show you something.\n\nBen sits beside him. They are facing the wardrobe mirror.\n\nJack holds out his palm. Waves it slowly up and down.\n\nJACK (cont'd)\n\nIt kept moving... in the mirror,\n\nit kept moving. Before you came\n\nin.\n\nBEN\n\nMaybe you were dreaming.\n\nJACK\n\nI wasn't dreaming Dad. I wasn't.\n\nCUT TO:\n\nJack sleeps. Ben lies on top of the covers. He is staring\n\nat his reflection in the mirror. They wave at each other.",
+        "characters": "Ben, Jack",
+        "lens": "35mm",
+        "proposals_evidence": "proposals.jsonl line 2 (shotdash_suggest_setups)"
+      },
+      "canon_text_sources": [
+        {
+          "hero_id": "hero_4",
+          "name": "Jack — Domestic / Home Timeline",
+          "type": "character"
+        },
+        {
+          "hero_id": "hero_46",
+          "name": "Jack's Flashlight",
+          "type": "prop"
+        },
+        {
+          "hero_id": "hero_138",
+          "name": "Ben (base)",
+          "type": "character"
+        }
+      ]
+    },
+    {
+      "record_id": "SD-20261008-0019",
+      "scene_id": "6",
+      "source_input": {
+        "setup_instructions_verbatim": "The camera drifts slowly up the driveway, capturing the suburban house with the parked Ford F-250 and gray Toyota Corolla. The scene is bathed in soft daylight, casting gentle shadows on the driveway.",
+        "setup_instructions_is": "the LLM-generated \"instructions\" string for this setup (the source shot description)",
+        "llm_setup_choice": {
+          "framing": "wide",
+          "lens": "24mm",
+          "beat": "Drift up the driveway.",
+          "characters": [],
+          "heroes_requested": [
+            {
+              "id": "hero_102",
+              "name": "The Suburban House — Driveway / Front Lawn"
+            },
+            {
+              "id": "hero_65",
+              "name": "Ford F-250 Super Duty"
+            },
+            {
+              "id": "hero_94",
+              "name": "The Suburban House — Exterior / Street"
+            }
+          ],
+          "instructions": "The camera drifts slowly up the driveway, capturing the suburban house with the parked Ford F-250 and gray Toyota Corolla. The scene is bathed in soft daylight, casting gentle shadows on the driveway."
+        },
+        "scene_heading": "EXT. SUBURBAN HOME - DAY",
+        "scene_location": "EXT. SUBURBAN HOME - DAY",
+        "scene_fountain_text": "We drift up the driveway as the family emerges. A FORD F-\n\n250 SUPER DUTY and a GRAY TOYOTA COROLLA are parked.\n\nBen buckles Jack into the Corolla's child seat.\n\nBEN\n\nYou're going to go to work with me\n\ntoday.\n\nJACK\n\nFixing cars.\n\nBEN\n\nBut I need you to promise to do\n\nexactly what I say.\n\nJACK\n\nI promise.",
+        "characters": null,
+        "lens": "24mm",
+        "proposals_evidence": "proposals.jsonl line 7 (shotdash_suggest_setups)"
+      },
+      "canon_text_sources": [
+        {
+          "hero_id": "hero_65",
+          "name": "Ford F-250 Super Duty",
+          "type": "prop"
+        },
+        {
+          "hero_id": "hero_94",
+          "name": "The Suburban House — Exterior / Street",
+          "type": "location"
+        },
+        {
+          "hero_id": "hero_102",
+          "name": "The Suburban House — Driveway / Front Lawn",
+          "type": "location"
+        }
+      ]
+    },
+    {
+      "record_id": "SD-20261008-0038",
+      "scene_id": "32",
+      "source_input": {
+        "setup_instructions_verbatim": "A close-up of Ben's boot as he steps on a small dinosaur toy, the toy's bright colors contrasting with the room's muted tones.",
+        "setup_instructions_is": "the LLM-generated \"instructions\" string for this setup (the source shot description)",
+        "llm_setup_choice": {
+          "framing": "insert",
+          "lens": "85mm",
+          "beat": "Ben notices the dinosaur toy.",
+          "characters": [
+            "BEN"
+          ],
+          "heroes_requested": [
+            {
+              "id": "hero_50",
+              "name": "Small Blue Rubber Ball"
+            },
+            {
+              "id": "hero_131",
+              "name": "Ben — Cabin / Mechanic"
+            }
+          ],
+          "instructions": "A close-up of Ben's boot as he steps on a small dinosaur toy, the toy's bright colors contrasting with the room's muted tones."
+        },
+        "scene_heading": "INT. LODGE ROOM - CABIN - DAY",
+        "scene_location": "INT. LODGE ROOM - CABIN - DAY",
+        "scene_fountain_text": "Ben steps inside and locks the door. Turns two locks and\n\nthe deadbolt. He racks open the speakeasy and checks the\n\nview.\n\nPOV: the view outside onto the clearing thru grille.\n\nBen snaps it shut and steps across creaking floorboards\n\ninto the lodge room. Dusty desk, portable radio,\n\nbookshelf. Sagging sofa near a cast-iron wood stove and\n\nTV. A master bed is conspicuous in the corner.\n\nBen notices he's stepping on something... a small\n\ndinosaur toy on the ground.",
+        "characters": "Ben",
+        "lens": "85mm",
+        "proposals_evidence": "proposals.jsonl line 16 (shotdash_suggest_setups)"
+      },
+      "canon_text_sources": [
+        {
+          "hero_id": "hero_131",
+          "name": "Ben — Cabin / Mechanic",
+          "type": "character_variant"
+        },
+        {
+          "hero_id": "hero_50",
+          "name": "Small Blue Rubber Ball",
+          "type": "prop"
+        }
+      ]
+    },
+    {
+      "record_id": "SD-20261008-0064",
+      "scene_id": "49",
+      "source_input": {
+        "setup_instructions_verbatim": "Ben stands twelve feet from the cans, quickdrawing the revolver from his waistband. The medium shot focuses on his determined expression and the revolver in his hand, capturing the moment before he fires.",
+        "setup_instructions_is": "the LLM-generated \"instructions\" string for this setup (the source shot description)",
+        "llm_setup_choice": {
+          "framing": "medium",
+          "lens": "35mm",
+          "beat": "Ben quickdraws the revolver.",
+          "characters": [
+            "BEN"
+          ],
+          "heroes_requested": [
+            {
+              "id": "hero_131",
+              "name": "Ben — Cabin / Mechanic"
+            },
+            {
+              "id": "hero_20",
+              "name": "The Revolver"
+            }
+          ],
+          "instructions": "Ben stands twelve feet from the cans, quickdrawing the revolver from his waistband. The medium shot focuses on his determined expression and the revolver in his hand, capturing the moment before he fires."
+        },
+        "scene_heading": "INT. FOREST CLEARING - DAY",
+        "scene_location": "INT. FOREST CLEARING - DAY",
+        "scene_fountain_text": "Ben arranges tomato cans on a log in a row. Walks twelve\n\nfeet away from them.\n\nHe quickdraws the revolver from his waistband, fires six\n\nshots in rapid series. Cans rupture in a flash of red.\n\nBen scoops up the spent cartridges.",
+        "characters": "Ben",
+        "lens": "35mm",
+        "proposals_evidence": "proposals.jsonl line 26 (shotdash_suggest_setups)"
+      },
+      "canon_text_sources": [
+        {
+          "hero_id": "hero_131",
+          "name": "Ben — Cabin / Mechanic",
+          "type": "character_variant"
+        },
+        {
+          "hero_id": "hero_20",
+          "name": "The Revolver",
+          "type": "prop"
+        }
+      ]
+    },
+    {
+      "record_id": "SD-20261008-0095",
+      "scene_id": "60",
+      "source_input": {
+        "setup_instructions_verbatim": "Ben crouches under the bed, discovering a box containing a cassette recorder and tapes. His face shows a mix of determination and nostalgia as he examines the tapes, focusing on the one labeled 'Story tape' in a child's hand.",
+        "setup_instructions_is": "the LLM-generated \"instructions\" string for this setup (the source shot description)",
+        "llm_setup_choice": {
+          "framing": "close-up",
+          "lens": "85mm",
+          "beat": "Ben finds the cassette recorder.",
+          "characters": [
+            "BEN"
+          ],
+          "heroes_requested": [
+            {
+              "id": "hero_131",
+              "name": "Ben — Cabin / Mechanic"
+            },
+            {
+              "id": "hero_47",
+              "name": "Cassette Recorder + Story Tape"
+            }
+          ],
+          "instructions": "Ben crouches under the bed, discovering a box containing a cassette recorder and tapes. His face shows a mix of determination and nostalgia as he examines the tapes, focusing on the one labeled 'Story tape' in a child's hand."
+        },
+        "scene_heading": "INT. JACK'S ROOM - CABIN - DAY",
+        "scene_location": "INT. JACK'S ROOM - CABIN - DAY",
+        "scene_fountain_text": "The door is pushed open by Ben. He comes in with the\n\ncardboard box, fast. Breathing hard, all business.\n\nBen begins to clear things away. Pulling pictures from\n\nthe wall, arranging them in a pile. Taking clothes from\n\nthe closet and folding them neatly.\n\nBen crouches down beneath the bed, pulling out toys.\n\nHe sees a box. It contains a CASSETTE RECORDER. He scoops\n\nup the tapes beside it - language tapes in Spanish.\n\nOne is in color, with a scrawl in child's hand that reads\n\n\"Story tape\" with a picture.\n\nHe takes out the language tape and replaces it with the\n\nstory tape. He braces himself... and presses play. A\n\nburst of tape hiss gives way to voice..\n\nJACK (O.S.)\n\nOnce upon a time, there was a man\n\nwho lived in a tree...\n\nBen turns the tape off, dropping it like it's hot.",
+        "characters": "Ben",
+        "lens": "85mm",
+        "proposals_evidence": "proposals.jsonl line 37 (shotdash_suggest_setups)"
+      },
+      "canon_text_sources": [
+        {
+          "hero_id": "hero_131",
+          "name": "Ben — Cabin / Mechanic",
+          "type": "character_variant"
+        },
+        {
+          "hero_id": "hero_47",
+          "name": "Cassette Recorder + Story Tape",
+          "type": "prop"
+        }
+      ]
+    },
+    {
+      "record_id": "SD-20261008-0239",
+      "scene_id": "121",
+      "source_input": {
+        "setup_instructions_verbatim": "Waif, seen from the side, crawls into bed next to Ben, pulling the blanket over her. The focus is on her bare back with the ouroboros tattoo, illuminated softly by moonlight filtering through the window.",
+        "setup_instructions_is": "the LLM-generated \"instructions\" string for this setup (the source shot description)",
+        "llm_setup_choice": {
+          "framing": "medium",
+          "lens": "35mm",
+          "beat": "Waif crawls into bed.",
+          "characters": [
+            "BEN",
+            "WAIF"
+          ],
+          "heroes_requested": [
+            {
+              "id": "hero_131",
+              "name": "Ben — Cabin / Mechanic"
+            },
+            {
+              "id": "hero_133",
+              "name": "The Waif — Showered / Marie's Clothes"
+            }
+          ],
+          "instructions": "Waif, seen from the side, crawls into bed next to Ben, pulling the blanket over her. The focus is on her bare back with the ouroboros tattoo, illuminated softly by moonlight filtering through the window."
+        },
+        "scene_heading": "INT. LODGE ROOM - CABIN - NIGHT",
+        "scene_location": "INT. LODGE ROOM - CABIN - NIGHT",
+        "scene_fountain_text": "Ben lies awake in bed. Trees creak in the wind outside. A\n\nbranch tapping out morse against a window.\n\nThe box room door opens and Waif emerges. She crawls into\n\nthe bed beside him.\n\nWAIF\n\nI'm cold.\n\nHe doesn't move. His breath becomes heavy. He looks at\n\nher bare back. An elaborate ouroboros tattoo on her\n\n*\n\nback... a snake dissolving into itself.\n\n*\n\nShe pulls the blanket to cover herself.\n\n*",
+        "characters": "Ben, Waif",
+        "lens": "35mm",
+        "proposals_evidence": "proposals.jsonl line 79 (shotdash_suggest_setups)"
+      },
+      "canon_text_sources": [
+        {
+          "hero_id": "hero_131",
+          "name": "Ben — Cabin / Mechanic",
+          "type": "character_variant"
+        },
+        {
+          "hero_id": "hero_133",
+          "name": "The Waif — Showered / Marie's Clothes",
+          "type": "character_variant"
+        }
+      ]
+    },
+    {
+      "record_id": "SD-20261008-0302",
+      "scene_id": "185",
+      "source_input": {
+        "setup_instructions_verbatim": "A close-up of Ben's hand as he runs it over his red knuckles, then bends down to pick up a small dinosaur toy from the floor, the lighting emphasizing the object's significance.",
+        "setup_instructions_is": "the LLM-generated \"instructions\" string for this setup (the source shot description)",
+        "llm_setup_choice": {
+          "framing": "insert",
+          "lens": "50mm",
+          "beat": "Ben notices red knuckles and a toy.",
+          "characters": [],
+          "heroes_requested": [
+            {
+              "id": "hero_50",
+              "name": "Small Blue Rubber Ball"
+            }
+          ],
+          "instructions": "A close-up of Ben's hand as he runs it over his red knuckles, then bends down to pick up a small dinosaur toy from the floor, the lighting emphasizing the object's significance."
+        },
+        "scene_heading": "INT. LODGE ROOM - CABIN - DAY",
+        "scene_location": "INT. LODGE ROOM - CABIN - DAY",
+        "scene_fountain_text": "*\n\nA click. His face remains continuous but the background\n\n*\n\nhas changed - different lighting and feel.\n\n*\n\nHe opens his eyes.\n\n*\n\nWaif is gone. He is alone. The place looks undamaged and\n\n*\n\nlived in. Everything he packed is in its original place.\n\n*\n\nWalls with books. Shelves with ornaments.\n\n*\n\nThe windows have no bars. The door is the original wood\n\n*\n\none, not the metal replacement.\n\n*\n\nHe moves toward the mirror. Looks at himself.\n\n*\n\nHe is wearing a dress shirt. He unbuttons it, revealing\n\n*\n\nhis chest. No tattoos. Clear skin. He notices his\n\n*\n\nknuckles are red. He runs his hand over them, sees...\n\n*\n\nSomething on the ground. Picks it up. A small dinosaur\n\n*\n\ntoy.\n\n*",
+        "characters": "Ben",
+        "lens": "50mm",
+        "proposals_evidence": "proposals.jsonl line 101 (shotdash_suggest_setups)"
+      },
+      "canon_text_sources": [
+        {
+          "hero_id": "hero_50",
+          "name": "Small Blue Rubber Ball",
+          "type": "prop"
+        }
+      ]
+    },
+    {
+      "record_id": "SD-20261008-0330",
+      "scene_id": "200",
+      "source_input": {
+        "setup_instructions_verbatim": "The camera focuses on Ben's hand as he pulls out the slender brown volume from the bookcase. The title 'HOLOGRAPHIC PROJECTION VIA QUASICRYSTAL LATTICES' is clearly visible on the cover.",
+        "setup_instructions_is": "the LLM-generated \"instructions\" string for this setup (the source shot description)",
+        "llm_setup_choice": {
+          "framing": "insert",
+          "lens": "50mm",
+          "beat": "Ben finds the book.",
+          "characters": [],
+          "heroes_requested": [
+            {
+              "id": "hero_41",
+              "name": "The Rules of Quantum Immortality (book)"
+            }
+          ],
+          "instructions": "The camera focuses on Ben's hand as he pulls out the slender brown volume from the bookcase. The title 'HOLOGRAPHIC PROJECTION VIA QUASICRYSTAL LATTICES' is clearly visible on the cover."
+        },
+        "scene_heading": "INT. HALLWAY - HOUSE - NIGHT",
+        "scene_location": "INT. HALLWAY - HOUSE - NIGHT",
+        "scene_fountain_text": "Ben navigates the hallway. Everything mirrored, reversed.\n\n*\n\nMarie appears in the kitchen doorway.\n\n*\n\nHe reaches for her. She flinches at his touch.\n\nBEN\n\nAre you OK?\n\nShe nods. He pulls her close, holds her. Smells her skin.\n\nShe adjusts to his gentleness and sinks into the embrace.\n\n*\n\nShe breaks away.\n\n*\n\nMARIE\n\nI have to turn down the heat.\n\nShe goes into the kitchen, adjusts the stove top.\n\nHe inspects the decor. More downbeat, older. A sad\n\n*\n\nwallpaper.\n\n*\n\nHe moves to the bookcase. His finger scans the texts...\n\n*\n\nseveral volumes of Tolstoy.\n\n*\n\nHe finds a slender brown volume, wedged between them. He\n\n*\n\npulls it out. It reads:\n\n*\n\nHOLOGRAPHIC PROJECTION VIA QUASICRYSTAL LATTICES\n\n*\n\nBy MARIE NAVAR\n\n*\n\nHe leafs through the pages.\n\n*\n\nAt the bottom is marked...\n\n*\n\nDRAFT. NOT FOR CITATION.\n\n*\n\nHe pushes it back. He looks to the pillar where her PhD\n\n*\n\nwas framed. Another, cheaper certificate is inside.\n\n*\n\nMATHEMATICS, GRADES 7-12. MARIE NAVAR\n\n*\n\nNEW YORK STATE\n\n*",
+        "characters": "Ben",
+        "lens": "50mm",
+        "proposals_evidence": "proposals.jsonl line 111 (shotdash_suggest_setups)"
+      },
+      "canon_text_sources": [
+        {
+          "hero_id": "hero_41",
+          "name": "The Rules of Quantum Immortality (book)",
+          "type": "prop"
+        }
+      ]
+    },
+    {
+      "record_id": "SD-20261008-0479",
+      "scene_id": "244",
+      "source_input": {
+        "setup_instructions_verbatim": "A close-up of Ben's face as he struggles with the Other, his expression tense and determined, the cool shadows accentuating his features.",
+        "setup_instructions_is": "the LLM-generated \"instructions\" string for this setup (the source shot description)",
+        "llm_setup_choice": {
+          "framing": "close-up",
+          "lens": "85mm",
+          "beat": "Ben grapples with the Other.",
+          "characters": [
+            "BEN"
+          ],
+          "heroes_requested": [
+            {
+              "id": "hero_131",
+              "name": "Ben — Cabin / Mechanic"
+            }
+          ],
+          "instructions": "A close-up of Ben's face as he struggles with the Other, his expression tense and determined, the cool shadows accentuating his features."
+        },
+        "scene_heading": "INT. KITCHEN - CABIN - NIGHT",
+        "scene_location": "INT. KITCHEN - CABIN - NIGHT",
+        "scene_fountain_text": "*\n\nBen comes inside to find... Waif has opened the back\n\n*\n\ndoor, and an OTHER pours through the door. It passes\n\nright by her and streams toward Ben.\n\nHe grapples with the Other, falling backward into-",
+        "characters": "Ben",
+        "lens": "85mm",
+        "proposals_evidence": "proposals.jsonl line 166 (shotdash_suggest_setups)"
+      },
+      "canon_text_sources": [
+        {
+          "hero_id": "hero_131",
+          "name": "Ben — Cabin / Mechanic",
+          "type": "character_variant"
+        }
+      ]
+    },
+    {
+      "record_id": "SD-20261008-0542",
+      "scene_id": "274",
+      "source_input": {
+        "setup_instructions_verbatim": "A close-up of Ben's hand pulling the toy car's tail fin from his foot, a drop of blood visible, with his expression of discomfort in the background.",
+        "setup_instructions_is": "the LLM-generated \"instructions\" string for this setup (the source shot description)",
+        "llm_setup_choice": {
+          "framing": "close-up",
+          "lens": "85mm",
+          "beat": "Ben pulls the tail fin from his foot.",
+          "characters": [
+            "BEN"
+          ],
+          "heroes_requested": [
+            {
+              "id": "hero_138",
+              "name": "Ben (base)"
+            }
+          ],
+          "instructions": "A close-up of Ben's hand pulling the toy car's tail fin from his foot, a drop of blood visible, with his expression of discomfort in the background."
+        },
+        "scene_heading": "INT. CORRIDOR - HOUSE - DAY",
+        "scene_location": "INT. CORRIDOR - HOUSE - DAY",
+        "scene_fountain_text": "*\n\nBen's feet walk toward a toy car with a sharp tail-fin...\n\n*\n\nhis right foot steps on the tail fin.\n\n*\n\nHe buckles and pulls it out of his foot. A drop of blood.\n\n*\n\nBEN\n\n*\n\nGreat start to the day.\n\n*",
+        "characters": "Ben",
+        "lens": "85mm",
+        "proposals_evidence": "proposals.jsonl line 191 (shotdash_suggest_setups)"
+      },
+      "canon_text_sources": [
+        {
+          "hero_id": "hero_138",
+          "name": "Ben (base)",
+          "type": "character"
+        }
+      ]
+    }
+  ],
+  "heroes": [
+    {
+      "id": "hero_131",
+      "name": "Ben — Cabin / Mechanic",
+      "type": "character_variant",
+      "category": "characters",
+      "description": "VARIANT — CABIN / MECHANIC (Sc. 26–124): Ben in his element and his exile — flannel, worn jeans, work boots, sleeves that ride up over the tattoos. He guts and rebuilds the cabin: loppers clearing branches from the windows (Sc. 38), floorboards levered over the crawl-space, new wire crimped to old by stove-light (Sc. 51), burnt solenoids soldered (Sc. 124). The faded Ace of Hearts is glimpsed by Terry as Ben peels a fifty from his envelope on the forest road (Sc. 68). He quickdraws six rounds into tomato cans at twelve feet (Sc. 49); builds an improvised bulb-pipe and gets high, catching his own reflection in the black window (Sc. 71–73). Palette here: tungsten cabin gloom, dark flannel, oil and sawdust.\n\nCOMMON BASE (invariant, shared by all variants): Jonathan Rhys Meyers — cast. Broad-shouldered man in his mid-40s with a mechanic's build and calloused, capable hands; dark, slightly-receding hair, a strong jaw that works with suppressed emotion. A faded black-ink Ace of Hearts tattoo sits on his inner wrist — the mark of a New Mexico crew for whom he was 'a wrench. I fixed problems' (Sc. 227); Waif reads it: 'Black ink is easier to get off... an ace of hearts. Which crew is that? New Mexico?' (Sc. 114). He instinctively pulls on a long-sleeve shirt to hide his tattoos (Sc. 1). Palette: earth tones — faded blue, gray, brown. Contemporary, working-class American.",
+      "breakdown": "Jonathan Rhys Meyers — cast",
+      "colors": "",
+      "notes": "Bifurcated variant — Cabin. From fountain + Claude Opus",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-23"
+    },
+    {
+      "id": "hero_133",
+      "name": "The Waif — Showered / Marie's Clothes",
+      "type": "character_variant",
+      "category": "characters",
+      "description": "VARIANT — SHOWERED / MARIE'S CLOTHES (Sc. 100–239): After washing she wears Marie's borrowed clothes — 'We're the same size. Ain't that funny?' (Sc. 104) — with a bandage coiled on her glass-cut foot (Sc. 97). The caduceus tattoo on her back is revealed when she crawls into Ben's bed (Sc. 121). Her physicality turns mercurial and seductive: a 'kind of sacrilegious movement' swaying to the hymn on the radio (Sc. 99); energized and laughing after the revolver clicks against her temple (Sc. 108, 114); smoking on the child's swing as she lays out her quantum-immortality theory (Sc. 132). Palette here: dry, clean, warm lamplight — grime replaced by uncanny composure.\n\nCOMMON BASE (invariant, shared by all variants): Antonia Campbell-Hughes (body type). Wiry, thin woman, late 20s to 30s. A tattoo coils up her bare thighs (Sc. 78) and an elaborate caduceus — two snakes coiling around each other — covers her bare back (Sc. 121; 'Two twists of fate, coiled together,' Sc. 239). On her feet, white canvas sneakers with red stripes — identical to the jumper's, the film's central reveal (Sc. 266). She answers to many names: 'Alice. Mary. Junebug. Kit' (Sc. 239). Contemporary drifter.",
+      "breakdown": "Antonia Campbell-Hughes (body type only)",
+      "colors": "",
+      "notes": "Bifurcated variant — Showered. From fountain + Claude Opus",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-23"
+    },
+    {
+      "id": "hero_4",
+      "name": "Jack — Domestic / Home Timeline",
+      "type": "character",
+      "category": "characters",
+      "description": "VARIANT — DOMESTIC / HOME TIMELINE (Sc. 3, 8, 188, 277): The warm, curious original. Signature poses: sitting on the edge of his bed in the dark holding a flashlight, waving his palm slowly at the wardrobe mirror — 'It kept moving... in the mirror' (Sc. 3); tracing his finger between the car-window glass and his face — 'I told you I was coming with you' (Sc. 8, reprised as the film's final image, Sc. 277–278); crayon pastels of a dark figure lording over stick people (Sc. 5); tipping a bucket of fish back into the sunlit lake (Sc. 188). Ordinary red-striped sneakers on his feet; in the crash his head is bisected, 'one eye moving in idle reflex' (Sc. 10). Palette here: warm child clutter, flashlight glow, innocence.\n\nCOMMON BASE (invariant, shared by all variants): Six-year-old boy, small and slight, with an unnerving alertness — eyes that catch reflections adults miss. Ordinary boy's clothes, t-shirt and jeans; his defining item is white canvas sneakers with two red stripes, identical to the jumper's (Sc. 10, 265). Shot at child's eye level, 35mm. Contemporary American kid — innocence with premonition underneath.",
+      "breakdown": "",
+      "colors": "",
+      "notes": "Bifurcated variant — Domestic. From fountain + Claude Opus",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-23"
+    },
+    {
+      "id": "hero_7",
+      "name": "The Others",
+      "type": "character",
+      "category": "characters",
+      "description": "Pale, human-shaped figures with blank, featureless faces, \"faces flickering in the pale light\" as they mass outside the cabin. Their bodies are hollow husks: a shot Other's skull cracks open \"exposing hollowness\"; a struck head \"crumples like an eggshell, vaporous and hissing\"; boiling oil melts one's face. They snarl and snap their heads forward trying to bite, pour through open doors like liquid, and pull Waif apart — \"joints splitting, sinews tearing… hands and fingers *merging* into her flesh\". When Ben surrenders they circle him \"like hyenas,\" then refuse him — \"Like he's poisoned meat. Inedible\" — and form a silent two-line gauntlet of blank tracking faces leading to the cabin door. Afterward they disperse outward \"like the cabin is the hub and they are the spokes\". No distinct clothing — gaunt pale silhouettes against blue firelight. Timeless, unplaceable; palette of ash-pale flesh and cold blue.",
+      "breakdown": "",
+      "colors": "",
+      "notes": "Updated from fountain + Claude Opus",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-06-23",
+      "thumb_file": "ref_011_the_others.png"
+    },
+    {
+      "id": "hero_20",
+      "name": "The Revolver",
+      "type": "prop",
+      "category": "hero_props",
+      "description": "\"A STRANGE REVOLVER on velvet backing\" — matte steel, a sigil-like glyph on the side, a heptagonal cylinder with six voids and a sealed seventh chamber. Not a modified antique but an engineered object from Querry Preston's own lathe: cold, precise, purpose-built to gamble with quantum decay. A Geiger counter's clicking *saturates* over the sealed chamber; Waif finally chisels that chamber off on the cabin desktop so it will \"fire every time\". Photograph it like scientific dread: cold steel, dark backgrounds, the counter's wand nearby.",
+      "breakdown": "",
+      "colors": "",
+      "notes": "Updated from fountain + Claude Opus (subsection match)",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-16",
+      "thumb_file": "hero_props/The_Revolver/001_The_Revolver_edit_20260723_234402_3.png"
+    },
+    {
+      "id": "hero_41",
+      "name": "The Rules of Quantum Immortality (book)",
+      "type": "prop",
+      "category": "hero_props",
+      "description": "A slight felt-covered volume, no jacket, different from the physics textbooks it hides among on the cabin shelf. Title page: \"*THE RULES OF QUANTUM IMMORTALITY* by Q.R. PRESTON\"; pages yellowed \"but seemingly unread, as if just cut,\" with strange diagrams of branching realities and a diptych of a black cat dead and alive in a box device. Verso: a strange serpent-like insignia over \"PUBLISHED BY PAIMON PRESS, 1475 SHORE ROAD, NORTH HAVEN, N.Y.\", and a branching diagram \"like a bare winter oak\" from a point marked EVENT HORIZON. Waif calls it \"a classic… an info-hazard\"; a faceless psychiatrist first gave it to her in a padded room. Warm lamplight, cracked spine, diagram pages fanned open.",
+      "breakdown": "",
+      "colors": "",
+      "notes": "New from fountain analysis — Claude Opus",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-23"
+    },
+    {
+      "id": "hero_46",
+      "name": "Jack's Flashlight",
+      "type": "prop",
+      "category": "hero_props",
+      "description": "A small flashlight whose flicker under the bedroom door is what draws Ben in — the loop's recurring opening image (Sc. 2–3, repeated at the reset, Sc. 272). Jack holds it sitting on the edge of the bed, facing the wardrobe mirror. Warm narrow beam against blue-dark domestic night.",
+      "breakdown": "",
+      "colors": "",
+      "notes": "New from fountain analysis — Claude Opus",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-23"
+    },
+    {
+      "id": "hero_47",
+      "name": "Cassette Recorder + Story Tape",
+      "type": "prop",
+      "category": "hero_props",
+      "description": "A cassette recorder in a box under Jack's cabin bed, among Spanish language tapes — one tape in color, labeled \"Story tape\" in a child's scrawl with a picture. Ben presses play, gets tape hiss then Jack's voice — \"Once upon a time, there was a man who lived in a tree…\" — and drops it \"like it's something hot\". Drunk and high, he finally listens to the whole parable of the man who \"thought the tree was the whole world\" and the black bird saying \"you have to go down now,\" then hurls his glass at the wall. 1990s plastic technology; smudged labels, worn buttons.",
+      "breakdown": "",
+      "colors": "",
+      "notes": "New from fountain analysis — Claude Opus",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-23"
+    },
+    {
+      "id": "hero_49",
+      "name": "The Toy Car",
+      "type": "prop",
+      "category": "hero_props",
+      "description": "A toy car with a sharp tail-fin lying in the kitchen's path; in the first pass Ben's foot \"just misses it\" and he displays it to Marie — \"Would not have been a good start to the day\". After the final reset his right foot lands on the tail fin, buckling him, drawing a drop of blood — the loop's micro-variation made flesh. Shot close and low: painted metal, floorboards, morning light.",
+      "breakdown": "",
+      "colors": "",
+      "notes": "New from fountain analysis — Claude Opus",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-23"
+    },
+    {
+      "id": "hero_50",
+      "name": "Small Blue Rubber Ball",
+      "type": "prop",
+      "category": "hero_props",
+      "description": "Jack's small blue ball fished from behind the cabin armchair and set in an otherwise empty packing box; repurposed by Waif as the \"can of poison\" dropped in beside Schrödinger in the box demonstration, then tossed under the bed for the cat to chase. Single saturated blue accent in a brown room.",
+      "breakdown": "",
+      "colors": "",
+      "notes": "New from fountain analysis — Claude Opus",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-23"
+    },
+    {
+      "id": "hero_65",
+      "name": "Ford F-250 Super Duty",
+      "type": "prop",
+      "category": "hero_props",
+      "description": "Ben's working truck, parked beside the Forester, with an old GPS deck he feeds \"1475 SHORE ROAD\" and a portable radio riding shotgun. Its solenoids are shorted by the Others — dash lights, no engine, two cables black and burnt under the hood in the rain. In the climax the Lady in White tears through its roof, the cab crumpling inward, \"entombing Marie and Jack\". Utilitarian dark paint, mud-flecked.",
+      "breakdown": "",
+      "colors": "",
+      "notes": "New from fountain analysis — Claude Opus",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-23"
+    },
+    {
+      "id": "hero_94",
+      "name": "The Suburban House — Exterior / Street",
+      "type": "location",
+      "category": "locations",
+      "description": "The family home the camera drifts up to as the family emerges, F-250 and gray Forester parked. In the first alternate timeline it reads wrong by being *better*: garden tended, no for-sale sign, shutters pulled, a fresh flowerbed with small handprints in the clay that Ben traces with his fingers. In the second timeline the neighborhood around it has hollowed: \"Boarded up houses. Overgrown gardens and for sale signs. Like an exodus\". Contemporary; overcast domestic normalcy over dread.",
+      "breakdown": "",
+      "colors": "",
+      "notes": "New from fountain analysis — Claude Opus",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-23",
+      "thumb_file": "locations/The_Suburban_House___Exterior___Street/004_The_Suburban_House___Exterior___Street.png"
+    },
+    {
+      "id": "hero_102",
+      "name": "The Suburban House — Driveway / Front Lawn",
+      "type": "location",
+      "category": "locations",
+      "description": "The drift up the driveway as the family emerges. In the siege: garden bushes on pale blue fire, The Mother in silent incantation, the Lady in White's grimy feet approaching; the dead Forester (dry CLICK, Sc. 230) and the screwdriver hot-wire under the hood while Marie holds the ax-line; the hand broken in the car door at escape. Overcast suburban light shattered by blue flame.",
+      "breakdown": "",
+      "colors": "",
+      "notes": "New from fountain analysis — Claude Opus",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-23",
+      "thumb_file": "locations/The_Suburban_House___Driveway___Front_Lawn/001_The_Suburban_House___Driveway___Front_Lawn.png"
+    },
+    {
+      "id": "hero_138",
+      "name": "Ben (base)",
+      "type": "character",
+      "category": "characters",
+      "description": "Jonathan Rhys Meyers — cast. Broad-shouldered man, mid-40s, mechanic's build with calloused capable hands. Dark receding hair, face almost always unshaven, heavy around the eyes with deep-set tired eyes and strong jaw working with suppressed emotion. Multiple tattoos across torso and arms — most notably a faded black-ink Ace of Hearts on his inner wrist, the mark of a New Mexico crew. Wears long sleeves specifically to hide his tattoos. Earth-tone palette: faded blues, grays, browns. Contemporary working-class American.",
+      "breakdown": "Jonathan Rhys Meyers — cast.",
+      "colors": "",
+      "notes": "Base description — invariant physical traits. Tag alongside scene-specific variant for complete prompt injection.",
+      "ref_image": "",
+      "archived": false,
+      "updated": "2026-07-23"
+    }
+  ]
+}
