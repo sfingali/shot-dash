@@ -209,6 +209,10 @@ _AUX_RE = re.compile(
 _STATE_RE = re.compile(
     r"\b(levered|burnt|burned|soldered|cleared|torn|cracked|smashed|damaged|"
     r"gutted|demolished|repaired|broken|broke|destroyed|wrecked)\b", re.I)
+_LABELLED_FIELD_RE = re.compile(
+    r"^\s*(Physical|Geometry|Materials|Distinguishing marks|Palette)\s*:\s*"
+    r"(.*?)(?=\s+(?:Physical|Geometry|Materials|Distinguishing marks|Palette)\s*:|\s*$)",
+    re.I)
 _COMMON_BASE_LABEL_RE = re.compile(r"^\s*COMMON\s+BASE\b[^:]*:\s*", re.I)
 _PRONOUN_LEAD_RE = re.compile(r"^(He|She|They|It|We|I)\b")
 _DIALOGUE_RE = re.compile(
@@ -360,6 +364,30 @@ def _clause_field(clause):
     return None
 
 
+_LABELLED_FIELD_MAP = {
+    "physical": "physical",
+    "geometry": "geometry",
+    "materials": "materials",
+    "distinguishing marks": "distinguishing_marks",
+    "palette": "palette",
+}
+
+
+def _labelled_fields(text):
+    """Extract explicit visual-field lines and remove them from free prose."""
+    found, remaining = [], []
+    for line in str(text or "").splitlines():
+        match = _LABELLED_FIELD_RE.match(line)
+        if not match:
+            remaining.append(line)
+            continue
+        field = _LABELLED_FIELD_MAP[match.group(1).lower()]
+        value = _clean(match.group(2))
+        if value:
+            found.append((field, value))
+    return found, "\n".join(remaining)
+
+
 def extract_visual_core(kind, text, *, scene_refs_ok=False):
     """Conservative clause-level extraction.
 
@@ -374,6 +402,14 @@ def extract_visual_core(kind, text, *, scene_refs_ok=False):
     core = empty_visual_core()
     kept, dropped, lighting = [], [], []
     text = _COMMON_BASE_LABEL_RE.sub("", str(text or ""))
+
+    labelled, text = _labelled_fields(text)
+    labelled_values = set()
+    for field, value in labelled:
+        if value not in core[field]:
+            core[field].append(value)
+            kept.append(field + ": " + value)
+        labelled_values.add((field, value))
 
     pal = _palette_of(text)
     if pal:
@@ -427,14 +463,16 @@ def extract_visual_core(kind, text, *, scene_refs_ok=False):
     if kind in ("prop", "location"):
         # Palette is stable; a lighting clause is not identity and never enters
         # the appearance sentence.
-        core["palette"] = [p for p in core["palette"] if not _LIGHTING_RE.search(p)]
+        core["palette"] = [p for p in core["palette"]
+                           if ("palette", p) in labelled_values
+                           or not _LIGHTING_RE.search(p)]
 
     for f in VISUAL_FIELDS:
         core[f] = core[f][:10]
     return core, kept, dropped, lighting[:10]
 
 
-def parse_variants(text):
+def parse_variants(text, kind):
     """``VARIANT — NAME (Sc. N–M): prose`` blocks -> variant records."""
     variants = []
     for block in _blocks(text):
@@ -449,7 +487,7 @@ def parse_variants(text):
             applies["scene_start"] = m.group(1)
             applies["scene_end"] = m.group(2) or m.group(1)
         body = block[head.end():].strip()
-        vcore, kept, dropped, vlighting = extract_visual_core("character", body)
+        vcore, kept, dropped, vlighting = extract_visual_core(kind, body)
         variants.append({
             "variant_id": safe_id(name, "variant"),
             "name": name,
@@ -485,7 +523,7 @@ def asset_revision_from_legacy_hero(hero, source=None, asset_id=None):
     if breakdown and _CAST_RE.match(breakdown):
         core["cast"] = [breakdown]
 
-    variants = parse_variants(desc) if kind == "character" else []
+    variants = parse_variants(desc, kind) if kind in ("character", "prop") else []
 
     aliases = []
     base_name = name.split(" \u2014 ")[0].split(" - ")[0].strip()
