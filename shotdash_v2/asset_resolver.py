@@ -226,7 +226,7 @@ def check_binding(asset_rev, expected, timeline_id=None, scene_order=None):
         if not any(phrase_in(phrase, n) for n in asset_names(asset_rev)):
             errors.append("asset_identity_mismatch: %s does not match %s"
                           % (asset_rev.get("name"), phrase))
-    if want_kind == "character" and (asset_rev.get("variants") or []):
+    if want_kind in ("character", "prop") and (asset_rev.get("variants") or []):
         v, ambiguous = resolve_variant(asset_rev, timeline_id, scene_order)
         if ambiguous:
             errors.append("variant_ambiguous: %s covers this scene with %s"
