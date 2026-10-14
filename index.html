@@ -582,6 +582,11 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
   .content{overflow-y:auto;-webkit-overflow-scrolling:touch}
   .grid-wrap,.cards,.board-wrap,.consistency-wrap,.gen-wrap,.pres-items{
     overflow:visible;min-height:0;flex:0 0 auto}
+  /* Generic tab: its field row is flex:0 0 auto, so it held its max-content width
+     (~1113px) and its tail — Quality, Images and the Generate button — sat off-screen
+     right, clipped by the pane and unreachable on a phone. Give the row the pane's
+     width so the fields wrap onto their own lines instead. */
+  .gen-controls{flex:1 1 100%;min-width:0}
   .viewer{flex-direction:column;max-height:34vh;overflow-y:auto}
   .split-bar{display:none}
   .viewer.collapsed{display:flex}
