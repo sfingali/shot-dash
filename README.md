@@ -7,7 +7,7 @@ Shot Dash is a dark-themed, single-page storyboard tool built entirely from the 
 <!--
 Suggested badges (add once hosted / published):
   • Python 3.13+          • Zero runtime dependencies (stdlib only)
-  • License: MIT          • Single-file server (~3.4k LOC)
+  • License: MIT          • Single-file server (~8k LOC)
   • Optional: Pillow      • OpenAI GPT Image 2 / GPT-4o Vision
 -->
 
@@ -44,7 +44,7 @@ Suggested badges (add once hosted / published):
 - **Fast thumbnails** — server-side Pillow thumbnails generated and cached on first access.
 - **Reference generation** — produce reference images straight from hero descriptions, individually or in a per-category batch.
 - **AI descriptions** — describe any reference with GPT-4o Vision and copy the result into your hero assets.
-- **Ships with content** — 235+ reference images across 47 categories in the example project.
+- **Ships with example metadata** — 134 hero asset definitions in `projects/the-waif/hero_assets.json` and a sample `storyboard_shots.csv`; reference images (`refs/`) and rendered frames (`frames/`) are local or generated on demand rather than bundled as binaries in git.
 
 ### 🎨 Interface and accessibility
 
@@ -56,7 +56,7 @@ Suggested badges (add once hosted / published):
 
 ### 🛠️ Under the hood
 
-- **Zero runtime dependencies** — pure Python standard library (`http.server`, `csv`, `json`, `threading`) and vanilla JS. Pillow is the only optional extra, used solely for thumbnails.
+- **Zero runtime dependencies** — pure Python standard library (`http.server`, `csv`, `json`, `threading`) and vanilla JS. Pillow (thumbnails) and ReportLab (PDF export) are optional extras.
 - **CSV-based storage** — transparent, version-controllable, and editable in any spreadsheet.
 - **Aggressive image caching** — version-stamped filenames are served immutable with a one-million-year `Cache-Control` and ETag / 304 support.
 - **Atomic writes** — every CSV and JSON mutation is written to a `.tmp` file and swapped in with `os.replace`, so a crash never leaves a half-written file.
@@ -111,16 +111,18 @@ Path overrides (`--csv`, `--frames-dir`, and friends) apply to the running sessi
 
 ```
 shot-dash/
-├── shot_dash.py          # ~3,426 lines — Python stdlib HTTP server
-├── index.html            # ~3,824 lines — single-page app (6 script blocks, shared scope)
+├── shot_dash.py          # ~7,951 lines — Python stdlib HTTP server
+├── index.html            # ~6,562 lines — single-page app (6 script blocks, shared scope)
+├── shotdash_mcp.py       # ~646 lines — stdio MCP server for agents
+├── shotdash_v2/          # Prompt system v2 schema, resolver, and compiler
 ├── docs/
 │   └── screenshots/      # Documentation screenshots
 ├── storyboard_shots.csv  # Example storyboard CSV (default for a fresh clone)
 ├── projects/             # Per-project data
 │   └── the-waif/         # Example project
-│       ├── project.json
-│       ├── hero_assets.json    # 131 hero entries with descriptions
-│       ├── shotlist.csv
+│       ├── project.json        # (created on first run)
+│       ├── hero_assets.json    # 134 hero entries with descriptions
+│       ├── shotlist.csv        # (created on first run)
 │       ├── frames/             # Generated storyboard frames (created on first run)
 │       ├── refs/               # Reference images (created on first run)
 │       ├── presentations.json  # Presentation decks

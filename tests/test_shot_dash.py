@@ -3982,3 +3982,34 @@ def test_shotlist_row_still_rel_helper():
         {"Setup": "", "Scene": "1"}, shots) == "a.png"              # scene fallback
     assert shot_dash.shotlist_row_still_rel(
         {"Setup": "nope.png", "Scene": "9"}, shots) == ""
+
+
+def test_cli_help_exits_zero_without_filesystem_side_effects(tmp_path):
+    """shot_dash.py --help must exit 0 before scaffolding/migrations or binding ports."""
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    work = tmp_path / "repo"
+    work.mkdir()
+    shutil.copy2(Path(shot_dash.__file__), work / "shot_dash.py")
+    shutil.copy2(Path(shot_dash.__file__).parent / "storyboard_shots.csv",
+                 work / "storyboard_shots.csv")
+    csv_before = (work / "storyboard_shots.csv").read_bytes()
+
+    proc = subprocess.run(
+        [sys.executable, str(work / "shot_dash.py"), "--help"],
+        cwd=str(work),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "--port" in proc.stdout
+    assert "--no-browser" in proc.stdout
+    assert not (work / "projects").exists()
+    assert not (work / ".csv_backups").exists()
+    assert not (work / "backups").exists()
+    assert (work / "storyboard_shots.csv").read_bytes() == csv_before

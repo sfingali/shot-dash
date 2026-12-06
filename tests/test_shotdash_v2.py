@@ -2,7 +2,7 @@
 
 These are the spec 14 "required before rollout" gates that are reachable
 without touching the running application: every one of them exercises the pure
-core (schemas, resolver, compiler) against the real 133-asset library (via a
+core (schemas, resolver, compiler) against the real hero-asset library (via a
 checked-in fixture) and against synthetic edge cases.
 
 The tests do not assert the incidental wording of model-generated prose. They
@@ -579,7 +579,8 @@ def test_every_legacy_hero_converts_to_a_proposed_v2_revision():
     if not LIVE_HEROES.exists():
         pytest.skip("live hero library not present")
     heroes = json.loads(LIVE_HEROES.read_text(encoding="utf-8"))
-    assert len(heroes) == 133
+    assert len(heroes) >= 134
+    assert any(h["id"] == "hero_141" for h in heroes)
 
     leaked = []
     for hero in heroes:

@@ -54,6 +54,7 @@ Custodian notes (read before editing):
     inside the refs tree; shot "archive" is a status flip. Preserve this.
 """
 
+import argparse
 import base64
 import csv
 import glob
@@ -90,24 +91,15 @@ BIND_HOST = "127.0.0.1"
 MAX_BODY_BYTES = 1048576   # POST bodies over 1 MB are rejected (413)
 GEN_CONCURRENCY = 5        # max in-flight generate/edit requests per client IP
 
-# Defaults — used once to seed the default "the-waif" project. The legacy
-# paths are the original production server's; anywhere else (a fresh clone)
-# they fall back to paths inside the repo, so clone-and-run works as the
-# README describes.
+# Defaults — used once to seed the default "the-waif" project. Repo-relative
+# paths are used by default so clone-and-run works out of the box, with
+# environment variable overrides available for custom deployments.
 _REPO_DIR = os.path.dirname(os.path.abspath(__file__))
-_LEGACY_ROOT = "/opt/data/home/projects/the-waif"
-_LEGACY_ENV = "/opt/data/profiles/heavy/.env"
-if os.path.isdir(_LEGACY_ROOT):
-    DEFAULT_CSV_PATH = os.path.join(_LEGACY_ROOT, "storyboard_shots.csv")
-    DEFAULT_FRAMES_DIR = os.path.join(_LEGACY_ROOT, "storyboards_gpt")
-    DEFAULT_REFS_DIR = os.path.join(_LEGACY_ROOT, "storyboard_reference")
-    DEFAULT_CANON_DIR = _LEGACY_ROOT
-else:
-    DEFAULT_CANON_DIR = os.path.join(_REPO_DIR, "projects", "the-waif")
-    DEFAULT_CSV_PATH = os.path.join(_REPO_DIR, "storyboard_shots.csv")
-    DEFAULT_FRAMES_DIR = os.path.join(DEFAULT_CANON_DIR, "frames")
-    DEFAULT_REFS_DIR = os.path.join(DEFAULT_CANON_DIR, "refs")
-ENV_PATH = _LEGACY_ENV if os.path.isfile(_LEGACY_ENV) else os.path.join(_REPO_DIR, ".env")
+DEFAULT_CANON_DIR = os.environ.get("SHOTDASH_CANON_DIR") or os.path.join(_REPO_DIR, "projects", "the-waif")
+DEFAULT_CSV_PATH = os.environ.get("SHOTDASH_CSV_PATH") or os.path.join(_REPO_DIR, "storyboard_shots.csv")
+DEFAULT_FRAMES_DIR = os.environ.get("SHOTDASH_FRAMES_DIR") or os.path.join(DEFAULT_CANON_DIR, "frames")
+DEFAULT_REFS_DIR = os.environ.get("SHOTDASH_REFS_DIR") or os.path.join(DEFAULT_CANON_DIR, "refs")
+ENV_PATH = os.environ.get("SHOTDASH_ENV_PATH") or os.path.join(_REPO_DIR, ".env")
 
 # Active-project paths. Everything below reads these globals exactly as it
 # did before the project system existed; load_project() repoints them when
@@ -887,37 +879,48 @@ CLI_PROJECT = None
 CLI_BOUND_PROJECT = None  # set once in main(); overrides apply to it only
 
 
-def parse_args():
+def build_arg_parser():
+    ap = argparse.ArgumentParser(
+        description="Shot Dash — local storyboard review dashboard.",
+    )
+    ap.add_argument("--port", type=int, default=PORT,
+                    help="HTTP port to listen on (default: %(default)s)")
+    ap.add_argument("--csv", dest="csv_path", default=None,
+                    help="Override storyboard CSV path for the startup project")
+    ap.add_argument("--frames-dir", dest="frames_dir", default=None,
+                    help="Override frames directory for the startup project")
+    ap.add_argument("--refs-dir", dest="refs_dir", default=None,
+                    help="Override reference images directory for the startup project")
+    ap.add_argument("--shotlist", dest="shotlist_path", default=None,
+                    help="Override shotlist CSV path for the startup project")
+    ap.add_argument("--canon-dir", dest="canon_dir", default=None,
+                    help="Override canon/hero directory for the startup project")
+    ap.add_argument("--project", default=None,
+                    help="Project name to load at startup")
+    ap.add_argument("--env", dest="env_path", default=None,
+                    help="Path to .env file containing API keys")
+    ap.add_argument("--public", action="store_true",
+                    help="Bind 0.0.0.0 instead of 127.0.0.1")
+    ap.add_argument("--no-browser", action="store_true",
+                    help="Do not open a browser window on startup")
+    return ap
+
+
+def parse_args(argv=None):
     global PORT, ENV_PATH, CLI_PROJECT, BIND_HOST
-    args = sys.argv[1:]
-    i = 0
-    while i < len(args):
-        flag = args[i]
-        has_val = i + 1 < len(args)
-        if flag == "--port" and has_val:
-            i += 1
-            try:
-                PORT = int(args[i])
-            except ValueError:
-                print("Error: --port must be an integer, got %r" % args[i])
-                sys.exit(1)
-        elif flag == "--csv" and has_val:
-            i += 1; CLI_OVERRIDES["csv_path"] = args[i]
-        elif flag == "--frames-dir" and has_val:
-            i += 1; CLI_OVERRIDES["frames_dir"] = args[i]
-        elif flag == "--refs-dir" and has_val:
-            i += 1; CLI_OVERRIDES["refs_dir"] = args[i]
-        elif flag == "--shotlist" and has_val:
-            i += 1; CLI_OVERRIDES["shotlist_path"] = args[i]
-        elif flag == "--canon-dir" and has_val:
-            i += 1; CLI_OVERRIDES["canon_dir"] = args[i]
-        elif flag == "--project" and has_val:
-            i += 1; CLI_PROJECT = args[i]
-        elif flag == "--env" and has_val:
-            i += 1; ENV_PATH = args[i]
-        elif flag == "--public":
-            BIND_HOST = "0.0.0.0"
-        i += 1
+    ns = build_arg_parser().parse_args(argv)
+    PORT = ns.port
+    for key in ("csv_path", "frames_dir", "refs_dir", "shotlist_path", "canon_dir"):
+        val = getattr(ns, key, None)
+        if val is not None:
+            CLI_OVERRIDES[key] = val
+    if ns.project is not None:
+        CLI_PROJECT = ns.project
+    if ns.env_path is not None:
+        ENV_PATH = ns.env_path
+    if ns.public:
+        BIND_HOST = "0.0.0.0"
+    return ns
 
 
 # -- Errors ----------------------------------------------------------------
@@ -4475,8 +4478,7 @@ def get_env_key(*names):
 
     The .env (ENV_PATH) is authoritative because it is THIS app's operator
     config, while the environment is a boot-time snapshot taken from somewhere
-    else - in this deployment the container env is built from another profile's
-    /opt/data/.env, which silently pinned Shot Dash to a stale OPENAI_API_KEY:
+    else - e.g. a host-level .env that pinned a stale OPENAI_API_KEY:
     rotating the key in ENV_PATH did nothing while that var was inherited. The
     environment is still consulted, so keys the file leaves empty (FAL_KEY,
     BFL_API_KEY) keep working.

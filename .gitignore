@@ -32,3 +32,9 @@ projects/*/exports/
 
 # Local secrets (API keys)
 .env
+
+# Packaging / test caches
+.pytest_cache/
+dist/
+build/
+*.egg-info/

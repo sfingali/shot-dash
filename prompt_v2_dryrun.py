@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from collections import Counter
@@ -36,9 +37,9 @@ from shotdash_v2 import historical_import as H  # noqa: E402
 from shotdash_v2 import prompt_compiler as C  # noqa: E402
 
 DEFAULTS = {
-    "audit": "/opt/data/shotdash_prompt_audit",
-    "heroes": "/opt/data/home/projects/shot-dash/projects/the-waif/hero_assets.json",
-    "out": "/opt/data/shotdash_v2_dryrun",
+    "audit": os.environ.get("SHOTDASH_AUDIT_DIR") or str(REPO / "audit"),
+    "heroes": os.environ.get("SHOTDASH_HEROES_FILE") or str(REPO / "projects" / "the-waif" / "hero_assets.json"),
+    "out": os.environ.get("SHOTDASH_DRYRUN_OUT") or str(REPO / "out" / "prompt_v2_dryrun"),
 }
 
 STYLE = {

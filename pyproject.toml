@@ -1,0 +1,29 @@
+[project]
+name = "shot-dash"
+version = "2.0.0"
+description = "Single-page storyboard review dashboard for film directors, backed by plain CSV and Python stdlib."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "Stephen Fingleton" }]
+dependencies = []
+
+[project.optional-dependencies]
+thumbs = ["pillow>=10"]
+pdf = ["reportlab>=4"]
+dev = ["pytest>=8", "pillow>=10", "ruff>=0.6"]
+
+[project.scripts]
+shot-dash = "shot_dash:main"
+shotdash-mcp = "shotdash_mcp:main"
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["shot_dash", "shotdash_mcp", "prompt_v2_dryrun"]
+packages = ["shotdash_v2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

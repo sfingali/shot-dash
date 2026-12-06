@@ -108,7 +108,7 @@ button{font:inherit;color:inherit}
 .col{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0}
 
 /* ============ Shot / shotlist grid ============ */
-.grid-wrap{flex:1;overflow:auto;min-height:0}
+.grid-wrap{flex:1;overflow:auto;min-height:0;min-width:0;width:100%;-webkit-overflow-scrolling:touch}
 .grid-wrap table{width:100%;border-collapse:collapse}
 .grid-wrap th{position:sticky;top:0;z-index:2;background:var(--surface);color:var(--text-dim);font-size:11px;text-transform:uppercase;letter-spacing:.06em;text-align:left;padding:var(--s1) var(--s2);border-bottom:1px solid var(--border-strong);cursor:pointer;white-space:nowrap;user-select:none}
 .grid-wrap th:hover{color:var(--text)}
@@ -454,7 +454,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 .tile-media .ph{width:100%;height:100%;background:var(--surface-2)}
 .tile-media .noimg{display:flex;align-items:center;justify-content:center;height:100%;font-size:28px;opacity:.5}
 .tile-media .ov{position:absolute;top:var(--s2);display:flex;gap:4px;z-index:1}
-.tile-media .ov-l{left:var(--s2)}
+.tile-media .ov-l{left:calc(var(--s2) + 22px)}
 .tile-media .ov-r{right:var(--s2)}
 .tile-media .ov .pill{box-shadow:0 1px 4px rgba(0,0,0,.6)}
 .tile-media .ov-pill{background:rgba(11,12,14,.82);color:var(--text)}
@@ -479,7 +479,7 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
 .grid-wrap th.selcol,.grid-wrap td.selcol{width:28px;text-align:center;padding-left:0;padding-right:0}
 .grid-wrap input.rowchk,.grid-wrap input.selall{width:14px;height:14px;vertical-align:middle;cursor:pointer;accent-color:var(--accent)}
 .grid-wrap input.selall:indeterminate{opacity:.85;filter:saturate(.7)}
-.tile-check{position:absolute;top:4px;left:4px;z-index:2;opacity:0;transition:opacity .12s;margin:0;width:16px;height:16px;cursor:pointer;accent-color:var(--accent)}
+.tile-check{position:absolute;top:9px;left:var(--s2);z-index:2;opacity:0;transition:opacity .12s;margin:0;width:16px;height:16px;cursor:pointer;accent-color:var(--accent)}
 .tile:hover .tile-check,.tile-check.checked{opacity:1}
 /* Touch devices have no hover — always expose the tile checkbox */
 @media (hover: none){.tile-check{opacity:1}}
@@ -580,8 +580,9 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--surface-3);border:1p
      so a wrapped toolbar (233px) plus the preview pane (231px) left the table
      a ~40px slit that could not be scrolled. Let the pane scroll instead. */
   .content{overflow-y:auto;-webkit-overflow-scrolling:touch}
-  .grid-wrap,.cards,.board-wrap,.consistency-wrap,.gen-wrap,.pres-items{
+  .cards,.board-wrap,.consistency-wrap,.gen-wrap,.pres-items{
     overflow:visible;min-height:0;flex:0 0 auto}
+  .grid-wrap{overflow-x:auto;overflow-y:visible;min-height:0;max-width:100%;flex:0 0 auto;-webkit-overflow-scrolling:touch}
   /* Generic tab: its field row is flex:0 0 auto, so it held its max-content width
      (~1113px) and its tail — Quality, Images and the Generate button — sat off-screen
      right, clipped by the pane and unreachable on a phone. Give the row the pane's
