@@ -3994,8 +3994,10 @@ def test_cli_help_exits_zero_without_filesystem_side_effects(tmp_path):
     work = tmp_path / "repo"
     work.mkdir()
     shutil.copy2(Path(shot_dash.__file__), work / "shot_dash.py")
-    shutil.copy2(Path(shot_dash.__file__).parent / "storyboard_shots.csv",
-                 work / "storyboard_shots.csv")
+    (work / "storyboard_shots.csv").write_text(
+        "shot_number,scene_number,status,prompt\n1,1,pending,Wide establishing shot\n",
+        encoding="utf-8",
+    )
     csv_before = (work / "storyboard_shots.csv").read_bytes()
 
     proc = subprocess.run(

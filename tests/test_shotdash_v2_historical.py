@@ -369,13 +369,13 @@ def test_no_bound_asset_biography_reaches_the_prompt(rid):
 # --------------------------------------------------------------------------
 
 LIVE_EXPORT = Path("/opt/data/shotdash_prompt_audit/generations.jsonl")
+LIVE_HEROES = REPO / "projects" / "the-waif" / "hero_assets.json"
 
 
-@pytest.mark.skipif(not LIVE_EXPORT.exists(),
-                    reason="archived audit export is not present on this machine")
+@pytest.mark.skipif(not LIVE_EXPORT.exists() or not LIVE_HEROES.exists(),
+                    reason="archived audit export or live hero library is not present on this machine")
 def test_entire_archived_batch_converts_and_compiles_deterministically():
-    live = json.loads((REPO / "projects" / "the-waif" / "hero_assets.json")
-                      .read_text(encoding="utf-8"))
+    live = json.loads(LIVE_HEROES.read_text(encoding="utf-8"))
     library = {h["id"]: A.asset_revision_from_legacy_hero(h, source="live")[0]
                for h in live}
     records = [json.loads(l) for l in

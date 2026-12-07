@@ -2,8 +2,11 @@
 *.bak
 *.bak.*
 
-# Generated project data (committed per-project)
+# Generated project data (local per-project)
+scene_text.json
+storyboard_shots.csv
 projects/active.json
+projects/*/hero_assets.json
 projects/*/shotlist.csv
 projects/*/categories.json
 projects/*/project.json

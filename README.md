@@ -44,7 +44,7 @@ Suggested badges (add once hosted / published):
 - **Fast thumbnails** — server-side Pillow thumbnails generated and cached on first access.
 - **Reference generation** — produce reference images straight from hero descriptions, individually or in a per-category batch.
 - **AI descriptions** — describe any reference with GPT-4o Vision and copy the result into your hero assets.
-- **Ships with example metadata** — 134 hero asset definitions in `projects/the-waif/hero_assets.json` and a sample `storyboard_shots.csv`; reference images (`refs/`) and rendered frames (`frames/`) are local or generated on demand rather than bundled as binaries in git.
+- **Clean local projects** — start from a blank workspace or import your own `.fdx`/`.fountain` screenplay, hero assets, and storyboard CSV; reference images (`refs/`), rendered frames (`frames/`), and project data are kept local rather than bundled in git.
 
 ### 🎨 Interface and accessibility
 
@@ -117,11 +117,10 @@ shot-dash/
 ├── shotdash_v2/          # Prompt system v2 schema, resolver, and compiler
 ├── docs/
 │   └── screenshots/      # Documentation screenshots
-├── storyboard_shots.csv  # Example storyboard CSV (default for a fresh clone)
-├── projects/             # Per-project data
-│   └── the-waif/         # Example project
+├── projects/             # Per-project local data (gitignored)
+│   └── <project>/
 │       ├── project.json        # (created on first run)
-│       ├── hero_assets.json    # 134 hero entries with descriptions
+│       ├── hero_assets.json    # Hero character/location/prop definitions
 │       ├── shotlist.csv        # (created on first run)
 │       ├── frames/             # Generated storyboard frames (created on first run)
 │       ├── refs/               # Reference images (created on first run)
